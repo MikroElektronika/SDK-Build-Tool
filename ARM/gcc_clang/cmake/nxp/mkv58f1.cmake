@@ -1,7 +1,0 @@
-if(${MCU_NAME} MATCHES "^MKV58F1M0VLL24$|^MKV58F1M0VLQ24$|^MKV58F1M0VMD24$")
-    set(${linkerScript} linker_scripts/${vendor}/${mcu_match}.ld PARENT_SCOPE)
-    set(${startupFile} startup/${vendor}/${mcu_match}.s PARENT_SCOPE)
-    list(APPEND local_list_include system/src/${vendor}/system_nxp_mkv5xfxx.c)
-    list(APPEND local_list_include system/inc/${vendor}/system_nxp_mkv5xfxx.h)
-    list(APPEND local_list_install system/inc/${vendor}/system_nxp_mkv5xfxx.h)
-endif()

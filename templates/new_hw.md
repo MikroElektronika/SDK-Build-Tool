@@ -12,9 +12,9 @@
 
 ## Changes
 
-+ [`DATE`](#date)
-  + [Changes](#changes)
-    + [NEW HARDWARE](#new-hardware)
+- [`DATE`](#date)
+  - [Changes](#changes)
+    - [NEW HARDWARE](#new-hardware)
 
 ### NEW HARDWARE
 

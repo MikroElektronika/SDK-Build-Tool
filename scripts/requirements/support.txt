@@ -1,2 +1,0 @@
-chardet
-alive-progress

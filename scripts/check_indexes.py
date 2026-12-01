@@ -2,19 +2,15 @@ import os, sys, json, argparse, requests
 
 import classes.class_gh as gh
 import classes.class_es as es
+import add_extra_index_info as extra_info
 
 # Legacy packages for NECTO version 7.0.4 and lower
 legacy_packages = ["clocks", "schemas", "database", "images", "images_sdk"]
 
-# Thirdparty authors for packages that are used in NECTO
-thirdparty_authors = ["Microchip"]
-
 def assign_urls(indexed_item, gh_instance, es_instance, fix_url_api=False):
-    # All indexed github packages except clocks.json and schemas.json are 7z archives
+    # All indexed github packages are 7z archives
     if 'gh_package_name' in indexed_item['source']:
-        if 'clocks' in indexed_item['source']['gh_package_name'] or 'schemas' in indexed_item['source']['gh_package_name']:
-            indexed_item['source']['gh_package_name'] = indexed_item['source']['gh_package_name'].replace('.7z', '').replace('.json', '') + '.json'
-        elif '.7z' not in indexed_item['source']['gh_package_name']:
+        if '.7z' not in indexed_item['source']['gh_package_name']:
             indexed_item['source']['gh_package_name'] += '.7z'
         # Check if download link for all github assets is direct github download url
         url = gh_instance.asset_fetch_url_browser(indexed_item['source']['gh_package_name'], loose=False)
@@ -49,7 +45,6 @@ if __name__ == "__main__":
     parser.add_argument("--es_regex", help="Regex to use to fetch indexed items", type=str, default=".+")
     parser.add_argument("--log_only", help="If True, will not fix broken links, just log them to std out", type=str2bool, default=False)
     parser.add_argument("--index_package_names", help="If True, will add \"gh_package_name\" to indexed item", type=str2bool, default=True)
-    parser.add_argument("--index_legacy_packages", help="If True, will re-index legacy compiler packages to DBP", type=str2bool, default=False)
     args = parser.parse_args()
 
     es_instance = es.index(
@@ -65,9 +60,6 @@ if __name__ == "__main__":
 
     gh_instance = gh.repo(args.gh_repo, args.gh_token)
 
-    if args.index_legacy_packages:
-        args.es_regex += '|^legacy_.+$'
-
     es_instance.fetch(regex=args.es_regex)
 
     headers = {
@@ -75,6 +67,7 @@ if __name__ == "__main__":
     }
 
     err = False
+    doc_extra_info = {}
     for indexed_item in es_instance.indexed_items:
         try:
             if 'download_link_api' in indexed_item['source']:
@@ -88,42 +81,53 @@ if __name__ == "__main__":
                     if 'gh_package_name' in indexed_item['source']:
                         # Assign correct URLs
                         assign_urls(indexed_item, gh_instance, es_instance, fix_url_api=True)
+                        if 'extra_information' not in indexed_item['source']: # Add extra information for Card or Board
+                            extra_info.add(indexed_item['source'], args.gh_token, args.es_index)
                     else:
                         print("%sWARNING: Asset \"%s\" has no \"gh_package_name\" in the index." % (es_instance.Colors.WARNING, indexed_item['source']['name']))
-                    if 'MIKROE' != indexed_item['source']['author'] and indexed_item['source']['author'] not in thirdparty_authors:
+                    if 'MIKROE' != indexed_item['source']['author']:
                         indexed_item['source']['author'] = 'MIKROE'
                         es_instance.update(None, indexed_item['doc']['id'], indexed_item['source'])
                         print("%sINFO: Updated \"author\" for %s" % (es_instance.Colors.UNDERLINE, indexed_item['source']['name']))
             else: ## code 200 - success, no need to reindex
                 if args.index_package_names:
-                    # All indexed github packages except clocks.json and schemas.json are 7z archives
-                    if ('clocks' not in indexed_item['source']['name'] and 'schemas' not in indexed_item['source']['name']):
+                    # Templates package uses appendix depending on the index name
+                    if 'templates' not in indexed_item['source']['name']:
                         package_name = f'{indexed_item['source']['name']}.7z'
                     else:
-                        package_name = f'{indexed_item['source']['name']}.json'
-                    if indexed_item['source']['name'] == 'database' and 'test' in args.es_index:
-                        package_name = 'database_dev.7z'
-                    # Set gh_package_name only for github assets
-                    if 'gh_package_name' not in indexed_item['source'] and 'Device Pack' not in indexed_item['source']['category'] and indexed_item['source']['author'] not in thirdparty_authors:
+                        if 'test' in args.es_index:
+                            package_name = f'{indexed_item['source']['name']}_dev.7z'
+                        else:
+                            package_name = f'{indexed_item['source']['name']}_live.7z'
+                    if 'gh_package_name' not in indexed_item['source']:
                         indexed_item['source'].update({"gh_package_name": package_name})
+                        if 'extra_information' not in indexed_item['source']: # Add extra information for Card or Board
+                            extra_info.add(indexed_item['source'], args.gh_token, args.es_index)
                         es_instance.update(None, indexed_item['doc']['id'], indexed_item['source'])
                         print("%sINFO: Added \"gh_package_name\" to %s" % (es_instance.Colors.UNDERLINE, indexed_item['source']['name']))
                     else:
-                        # Set gh_package_name only for github assets
-                        if 'gh_package_name' in indexed_item['source']:
-                            if package_name != indexed_item['source']['gh_package_name']:
-                                indexed_item['source']['gh_package_name'] = package_name
-                                es_instance.update(None, indexed_item['doc']['id'], indexed_item['source'])
-                                print("%sINFO: Updated \"gh_package_name\" for %s" % (es_instance.Colors.UNDERLINE, indexed_item['source']['name']))
-                    # Set author to MIKROE for packages that don't have it
-                    if 'author' not in indexed_item['source']:
-                        indexed_item['source']['author'] = 'MIKROE'
-                        es_instance.update(None, indexed_item['doc']['id'], indexed_item['source'])
-                        print("%sINFO: Updated \"author\" for %s" % (es_instance.Colors.UNDERLINE, indexed_item['source']['name']))
-                    if 'MIKROE' != indexed_item['source']['author'] and indexed_item['source']['author'] not in thirdparty_authors:
-                        indexed_item['source']['author'] = 'MIKROE'
-                        es_instance.update(None, indexed_item['doc']['id'], indexed_item['source'])
-                        print("%sINFO: Updated \"author\" for %s" % (es_instance.Colors.UNDERLINE, indexed_item['source']['name']))
+                        if package_name != indexed_item['source']['gh_package_name']:
+                            indexed_item['source']['gh_package_name'] = package_name
+                            # Ignore extra info adding for packages that are not boards or cards
+                            if indexed_item['source']['category'] == 'Board Package' or indexed_item['source']['category'] == 'Card Package':
+                                if 'extra_information' not in indexed_item['source']: # Add extra information for Card or Board
+                                    extra_info.add(indexed_item['source'], args.gh_token, args.es_index)
+                            es_instance.update(None, indexed_item['doc']['id'], indexed_item['source'])
+                            print("%sINFO: Updated \"gh_package_name\" for %s" % (es_instance.Colors.UNDERLINE, indexed_item['source']['name']))
+                        else:
+                            # Ignore extra info adding for packages that are not boards or cards
+                            if indexed_item['source']['category'] == 'Board Package' or indexed_item['source']['category'] == 'Card Package':
+                                if 'extra_information' not in indexed_item['source']: # Add extra information for Card or Board
+                                    extra_info.add(indexed_item['source'], args.gh_token, args.es_index)
+                                    es_instance.update(None, indexed_item['doc']['id'], indexed_item['source'])
+                        if 'author' not in indexed_item['source']:
+                            indexed_item['source']['author'] = 'MIKROE'
+                            es_instance.update(None, indexed_item['doc']['id'], indexed_item['source'])
+                            print("%sINFO: Updated \"author\" for %s" % (es_instance.Colors.UNDERLINE, indexed_item['source']['name']))
+                        if 'MIKROE' != indexed_item['source']['author']:
+                            indexed_item['source']['author'] = 'MIKROE'
+                            es_instance.update(None, indexed_item['doc']['id'], indexed_item['source'])
+                            print("%sINFO: Updated \"author\" for %s" % (es_instance.Colors.UNDERLINE, indexed_item['source']['name']))
 
                     # Assign correct URLs
                     assign_urls(indexed_item, gh_instance, es_instance)

@@ -2,26 +2,32 @@ import requests, py7zr, zipfile, io, os, re, json, shutil
 import chardet  # For detecting file encoding
 from datetime import datetime
 
-def get_previous_release(releases, prerelases=None):
-    ''' Fetch the previously released version '''
-    for counter, release in enumerate(releases):
-        if not release['draft']:
-            if prerelases:
-                if release['prerelease']:
-                    continue
-            if counter + 1 < len(releases):
-                return releases[counter + 1]
-            else:
-                return None
-    return None
+class Colors:
+    HEADER = '\033[95m'
+    OKBLUE = '\033[94m'
+    OKCYAN = '\033[96m'
+    OKGREEN = '\033[92m'
+    WARNING = '\033[93m'
+    FAIL = '\033[91m'
+    ENDC = '\033[0m'
+    BOLD = '\033[1m'
+    UNDERLINE = '\033[4m'
 
-def get_latest_release(releases):
-    ''' Fetch the latest released version '''
-    return next((release for release in releases if not release['prerelease'] and not release['draft']), None)
+def get_latest_release(repo, api_headers):
+    ''' Fetch the version that is labeled as "latest" '''
+    url = f"https://api.github.com/repos/{repo}/releases/latest"
+    resp = requests.get(url, headers=api_headers, timeout=30)
+    resp.raise_for_status()
+    latest_release = resp.json()
+    return latest_release
 
-def get_specified_release(releases, release_version):
-    ''' Fetch the latest released version '''
-    return next((release for release in releases if release_version == release['tag_name']), None)
+def get_specified_release(repo, api_headers, release_version):
+    ''' Fetch the specified released version '''
+    url = f'https://api.github.com/repos/{repo}/releases/tags/{release_version}'
+    resp = requests.get(url, headers=api_headers, timeout=30)
+    resp.raise_for_status()
+    specified_release = resp.json()
+    return specified_release
 
 def determine_archive_type(byte_stream):
     '''
@@ -117,16 +123,17 @@ def update_copyright_year(directory):
     Function to scan directory and update
     copyright year recursivelly
     """
+    print('Updating Copyright Year in all files...')
     for root, _, files in os.walk(directory):
         for filename in files:
             if filename.endswith('.h') or filename.endswith('.c') or 'LICENSE' == filename:
                 file_path = os.path.join(root, filename)
                 if 'thirdparty' in file_path:
                     if re.search('callbacks_default|usb_isr_routines', file_path):
-                        print('Updating file "%s"' % file_path)
+                        # print('Updating file "%s"' % file_path)
                         replace_copyright_year(file_path)
                 else:
-                    print('Updating file "%s"' % file_path)
+                    # print('Updating file "%s"' % file_path)
                     replace_copyright_year(file_path)
 
 def copy_files_with_structure(src_root, dst_root, filenames):
@@ -138,6 +145,7 @@ def copy_files_with_structure(src_root, dst_root, filenames):
         dst_root (str): Destination root directory where files will be copied.
         filenames (list of str): List of filenames to copy.
     """
+    print(f'Copying files to {dst_root} from {src_root}...')
     # Ensure filenames is a list
     if not isinstance(filenames, list):
         raise TypeError("filenames should be a list of strings")
@@ -162,7 +170,7 @@ def copy_files_with_structure(src_root, dst_root, filenames):
                 dst_file = os.path.join(dst_dir, filename)
                 # Copy the file
                 shutil.copy2(src_file, dst_file)
-                print(f"Copied {src_file} to {dst_file}")
+                # print(f"Copied {src_file} to {dst_file}")
 
 def filter_multiple_empty_rows(file_path):
     # Read the content of the markdown file

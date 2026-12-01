@@ -1,178 +1,9 @@
-import os, re, time, argparse, requests, hashlib, shutil, json
+import os, re, time, argparse, requests, hashlib, shutil, logging
 from elasticsearch import Elasticsearch
-from pathlib import Path
 from datetime import datetime, timezone
+from alive_progress import alive_bar
 
 import support as support
-import read_microchip_index as MCHP
-import read_codegrip_index as CODEGRIP
-
-# Gets latest release headers from repository
-def get_headers(api, token):
-    if api:
-        return {
-            'Authorization': f'token {token}'
-        }
-    else:
-        return {
-            'Authorization': f'Bearer {token}',
-            'Accept': 'application/octet-stream'
-        }
-
-# Function to fetch release details from GitHub
-def fetch_release_details(repo, token, release_version):
-    api_headers = get_headers(True, token)
-    url = f'https://api.github.com/repos/{repo}/releases'
-    response = requests.get(url, headers=api_headers)
-    response.raise_for_status()  # Raise an exception for HTTP errors
-    if "latest" == release_version:
-        return support.get_latest_release(response.json()), support.get_previous_release(response.json(), True)
-    else:
-        release_check = None
-        release_check = support.get_specified_release(response.json(), release_version)
-        if release_check:
-            return release_check, support.get_previous_release(response.json(), True)
-        else:
-            ## Always fallback to latest release
-            print("WARNING: Falling back to LATEST release.")
-            return support.get_latest_release(response.json()), support.get_previous_release(response.json(), True)
-
-# Function to fetch content as JSON from the link
-def fetch_json_data(download_link, token):
-    """
-    Fetches JSON data from the specified URL using an authorization token and returns it as a dictionary.
-
-    Args:
-        download_link (str): URL from which to fetch the JSON data.
-
-    Returns:
-        tuple: The first element is a dictionary containing the JSON data (or None in case of failure),
-                the second element is an error message or None if no errors occurred.
-    """
-    headers = get_headers(False, token)
-
-    try:
-        response = requests.get(download_link, headers=headers)
-        response.raise_for_status()
-        return response.json(), None
-    except requests.RequestException as e:
-        print(f"Error fetching JSON data: {e}")
-        return None, str(e)
-
-# Function to find an item by name
-def find_item_by_name(items, name):
-    for item in items:
-        if item['name'] == name:
-            return item
-    return None
-
-def remove_duplicate_indexed_files(es : Elasticsearch, index_name):
-    # Search query to use
-    query_search = {
-        "size": 5000,
-        "query": {
-            "match_all": {}
-        }
-    }
-    # All package types to check for
-    typeCheck = [
-        'mcu',
-        'preinit',
-        'database',
-        'mcu_clocks',
-        'mcu_schemas',
-        'unit_test_lib',
-        'mikroe_utils_common'
-    ]
-
-    # Search the base with provided query
-    num_of_retries = 1
-    while num_of_retries <= 10:
-        try:
-            response = es.search(index=index_name, body=query_search)
-            if not response['timed_out']:
-                break
-        except:
-            print("Executing search query - retry number %i" % num_of_retries)
-        num_of_retries += 1
-
-    checkDict = {}
-    db_version = None
-    for eachHit in response['hits']['hits']:
-        if not 'name' in eachHit['_source']:
-            continue ## TODO - Check newly created bare metal package (is it created correctly)
-        name = eachHit['_source']['name']
-        if name == 'database':
-            db_version = eachHit['_source']['version']
-        if '_type' in eachHit:
-            type = eachHit['_type']
-            id = eachHit['_id']
-            if eachHit['_source']['type'] in typeCheck:
-                if name in checkDict:
-                    checkDict[name]['count'] += 1
-                    checkDict[name]['id'].append([id, type])
-                else:
-                    checkDict.update({name: { 'count': 1, 'id': [[id, type]]}})
-
-    # Proceed to remove all found IDs
-    for eachPackageName in checkDict.keys():
-        if checkDict[eachPackageName]['count'] > 1:
-            for eachId in checkDict[eachPackageName]['id']:
-                print("Removed %s/%s" % (eachId[1], eachId[0]))
-                response = es.delete(index=index_name, id=eachId[0], doc_type=None)
-
-    return db_version
-
-def resolve_publish_date(es: Elasticsearch, index_name, package_name):
-    # Search query to use
-    query_search = {
-        "size": 5000,
-        "query": {
-            "match_all": {}
-        }
-    }
-
-    # Search the base with provided query
-    num_of_retries = 1
-    while num_of_retries <= 10:
-        try:
-            response = es.search(index=index_name, body=query_search)
-            if not response['timed_out']:
-                break
-        except:
-            print("Executing search query - retry number %i" % num_of_retries)
-        num_of_retries += 1
-
-    index_publish_date = None
-    for eachHit in response['hits']['hits']:
-        if not 'name' in eachHit['_source']:
-            continue
-        name = eachHit['_source']['name']
-        if name == package_name:
-            if 'published_at' in eachHit['_source']:
-                return eachHit['_source']['published_at']
-            else:
-                # Notify user about failed package publish date fetching
-                print("%sNo release date found for %s!" % (support.Colors.FAIL, package_name))
-                return None
-
-def increase_version(version, part="patch"):
-    # Split the version string into major, minor, and patch
-    major, minor, patch = map(int, version.split('.'))
-
-    # Increase the selected part
-    if part == "major":
-        major += 1
-        minor = 0  # Reset minor and patch when major increases
-        patch = 0
-    elif part == "minor":
-        minor += 1
-        patch = 0  # Reset patch when minor increases
-    elif part == "patch":
-        patch += 1
-
-    # Return the new version string
-    return f"{major}.{minor}.{patch}"
 
 def hash_file(filename):
     """Generate MD5 hash of a file."""
@@ -197,11 +28,88 @@ def hash_directory_contents(directory):
     combined_hash = hashlib.md5("".join(all_hashes).encode()).hexdigest()
     return combined_hash
 
+# Gets latest release headers from repository
+def get_headers(api, token):
+    if api:
+        return {
+            'Authorization': f'token {token}',
+            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_11_5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/50.0.2661.102 Safari/537.36'
+        }
+    else:
+        return {
+            'Authorization': f'Bearer {token}',
+            'Accept': 'application/octet-stream',
+            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_11_5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/50.0.2661.102 Safari/537.36'
+        }
+
+# Function to fetch release details from GitHub
+def fetch_release_details(repo, token, version):
+    api_headers = get_headers(True, token)
+
+    if "latest" == version:
+        return support.get_latest_release(repo, api_headers), None
+    else:
+        release_check = None
+        release_check = support.get_specified_release(repo, api_headers, version)
+        if release_check:
+            return release_check, support.get_latest_release(repo, api_headers)
+        else:
+            ## Always fallback to latest release
+            print("WARNING: Falling back to LATEST release.")
+            return support.get_latest_release(repo, api_headers), None
+
+# Function to fetch content as JSON from the link
+def fetch_json_data(download_link, token):
+    """
+    Fetches JSON data from the specified URL using an authorization token and returns it as a dictionary.
+
+    Args:
+        download_link (str): URL from which to fetch the JSON data.
+
+    Returns:
+        tuple: The first element is a dictionary containing the JSON data (or None in case of failure),
+                the second element is an error message or None if no errors occurred.
+    """
+    headers = get_headers(False, token)
+
+    try:
+        response = requests.get(download_link, headers=headers)
+        response.raise_for_status()
+        return response.json(), None
+    except requests.RequestException as e:
+        print(f"Error fetching JSON data: {e}")
+        return None, str(e)
+
+def check_from_index_hash(asset, indexed_items):
+    for item in indexed_items:
+        if asset == item['name']:
+            if 'hash' in item:
+                return item['hash']
+
+    return None
+
+def check_from_index_version(asset, indexed_items):
+    version = None
+    for item in indexed_items:
+        if asset == item['name']:
+            version = item['version']
+            break
+
+    return version
+
 def increment_version(version):
     major, minor, patch = map(int, version.split('.'))
     return f"{major}.{minor}.{patch + 1}"
 
-def check_version_and_hash(es: Elasticsearch, index_name, url, token, asset, is_file=False):
+def fetch_current_indexed_version(package_name, indexed_items):
+    for item in indexed_items:
+        if package_name == item['name']:
+            if 'published_at' in item:
+                return item['published_at']
+
+    return None
+
+def fetch_current_indexed_packages(es : Elasticsearch, index_name):
     # Search query to use
     query_search = {
         "size": 5000,
@@ -209,10 +117,6 @@ def check_version_and_hash(es: Elasticsearch, index_name, url, token, asset, is_
             "match_all": {}
         }
     }
-
-    search_es_name = asset
-    if asset.endswith('_dev'):
-        search_es_name = asset[:-4]
 
     # Search the base with provided query
     num_of_retries = 1
@@ -225,248 +129,222 @@ def check_version_and_hash(es: Elasticsearch, index_name, url, token, asset, is_
             print("Executing search query - retry number %i" % num_of_retries)
         num_of_retries += 1
 
-    index_hash = None
-    indexed_version = None
+    all_packages = []
     for eachHit in response['hits']['hits']:
         if not 'name' in eachHit['_source']:
             continue
-        name = eachHit['_source']['name']
-        if name == search_es_name:
-            if 'hash' in eachHit['_source']:
-                index_hash = eachHit['_source']['hash']
-            if 'version' in eachHit['_source']:
-                indexed_version = eachHit['_source']['version']
+        if '_type' in eachHit:
+            if '_doc' == eachHit['_type']:
+                all_packages.append(eachHit['_source'])
 
-    os.makedirs(os.path.join(os.getcwd(), 'output/tmp', asset), exist_ok=True)
-    if is_file:
-        support.download_file_from_link(url, os.path.join(os.getcwd(), 'output/tmp', asset, f'{asset}.json'), token)
-    else:
-        support.extract_archive_from_url(url, os.path.join(os.getcwd(), 'output/tmp', asset), token)
-    uploaded_asset_hash = hash_directory_contents(os.path.join(os.getcwd(), 'output/tmp', asset))
-    shutil.rmtree(os.path.join(os.getcwd(), 'output/tmp', asset))
+    # Sort all_packages alphabetically by the 'name' field
+    all_packages.sort(key=lambda x: x['name'])
 
-    new_version = indexed_version
-    if not new_version:
-        existed = False
-        index_hash = uploaded_asset_hash
+    return all_packages
 
-    if new_version:
-        existed = True
-        if (uploaded_asset_hash != index_hash):
-            if indexed_version.startswith('v'):
-                new_version = f'v{increment_version(indexed_version[1:])}'
-            else:
-                new_version = increment_version(indexed_version)
-    else:
-        new_version = '1.0.0'
-
-    return uploaded_asset_hash, index_hash, (uploaded_asset_hash != index_hash), new_version, existed, indexed_version
+def resolve_publish_date(indexed_items, package_name):
+    for indexed_item in indexed_items:
+        if indexed_item['name'] == package_name:
+            return indexed_item['published_at']
+    # Notify user about failed package
+    print("%sNo release date found for %s!" % (support.Colors.FAIL, package_name))
+    return None
 
 # Function to index release details into Elasticsearch
-def index_release_to_elasticsearch(es : Elasticsearch, index_name, release_details, token, force, update_database=False, db_version=None, keep_previous_date=False):
+def index_release_to_elasticsearch(es : Elasticsearch, index_name, release_details, token, keep_previous_date=False):
+    # Get all currently indexed items
+    indexed_items = fetch_current_indexed_packages(es, index_name)
+    index_asset_names = []
+    for index_asset_name in indexed_items:
+        index_asset_names.append(index_asset_name['name'])
+
     # Iterate over each asset in the release and previous release
     metadata_content = []
     for each_release_details in release_details:
-        if each_release_details:  ## TODO - hotfix for test index - check this
+        if each_release_details:
             metadata_asset = next((a for a in each_release_details['assets'] if a['name'] == "metadata.json"), None)
-            metadata_download_url = metadata_asset['url']
-            metadata_content.append(fetch_json_data(metadata_download_url, token)[0])
+            if metadata_asset:
+                metadata_download_url = metadata_asset['url']
+                metadata_content.append(fetch_json_data(metadata_download_url, token)[0])
 
-    # Fetch documentation regarding latest release
-    docs_path = os.path.join(str(Path(__file__).parent.parent.absolute()), 'output/docs')
-    docs_asset = next((a for a in release_details[0]['assets'] if a['name'] == "docs.7z"), None)
-    support.extract_archive_from_url(docs_asset['url'], docs_path, token)
-    mcu_check_list = support.fetch_package_mcus(docs_path)
+    ## 0 is new one being indexed, 1 in previously indexed release
+    if 'mikrosdk' in metadata_content[0]:
+        version = metadata_content[0]['mikrosdk']['version']
+        version_index = check_from_index_version('mikrosdk', indexed_items)
+    else:
+        for asset in release_details[0].get('assets', []):
+            if 'mikrosdk.7z' == asset['name']:
+                # Download the current mikroSDK asset in order to read the version
+                support.extract_archive_from_url(
+                    asset['url'],
+                    os.path.join(os.path.dirname(__file__), 'tmp'),
+                    token
+                )
+
+                # Then fetch version from manifest file
+                version = support.fetch_version_from_asset(os.path.join(os.path.dirname(__file__), 'tmp'))
+                version_index = check_from_index_version('mikrosdk', indexed_items)
+                break
 
     # Get the current time in UTC
     current_time = datetime.now(timezone.utc).replace(microsecond=0)
     # If you specifically want the 'Z' at the end instead of the offset
     published_at = current_time.isoformat().replace('+00:00', 'Z')
 
-    for asset in release_details[0].get('assets', []):
-        # Do not index metadata or docs
-        if asset['name'] == 'metadata.json' or asset['name'] == 'docs.7z':
-            continue
+    # Set logger to display only fatal errors
+    logging.basicConfig(level=logging.FATAL)
 
-        update_package = True
-        name_without_extension = os.path.splitext(os.path.basename(asset['name']))[0]
+    cnt = 0
+    package_names = [{},{}]
+    for metadata in metadata_content:
+        for package in metadata['packages']:
+            package_names[cnt].update(
+                {metadata['packages'][package]['package_name']: metadata['packages'][package]['display_name']}
+            )
+        cnt += 1
 
-        always_index = [
-            'clocks',
-            'schemas',
-            'images',
-            'preinit',
-            'database',
-            'database_dev'
-        ]
+    with alive_bar(len(release_details[0]['assets']), title='Indexing Packages', length=60, spinner='wait') as bar:
+        for asset in release_details[0].get('assets', []):
+            doc = None
+            package_name = None
+            name_without_extension = os.path.splitext(os.path.basename(asset['name']))[0]
+            package_id = name_without_extension
 
-        if update_database:
-            if name_without_extension not in always_index:
-                continue
+            # Increase bar value
+            bar.text(name_without_extension)
+            bar()
 
-        doc = None
-        if name_without_extension == "clocks":
-            current_hash, index_hash, check_version, new_version, existed, previous_version = check_version_and_hash(es, index_name, asset['url'], token, 'clocks', True)
-            doc = {
-                'name': "clocks",
-                'display_name' : "Clocks file",
-                'author' : "MIKROE",
-                'hidden' : True,
-                'type' : "mcu_clocks",
-                'hash' : current_hash,
-                'version' : new_version,
-                'created_at': asset['created_at'],
-                'updated_at': asset['updated_at'],
-                'category': "MCU Package",
-                'download_link': asset['browser_download_url'],
-                'download_link_api': asset['url'],
-                'package_changed' : check_version,
-                'install_location' : "%APPLICATION_DATA_DIR%/clocks.json",
-                'gh_package_name': "clocks.json"
-            }
-        elif "schemas" in name_without_extension:
-            current_hash, index_hash, check_version, new_version, existed, previous_version = check_version_and_hash(es, index_name, asset['url'], token, 'schemas', True)
-            suffix = ''
-            if 'test' in name_without_extension:
-                suffix = '_test'
-            doc = {
-                'name': f"schemas{suffix}",
-                'display_name' : f"schemas{suffix} file",
-                'author' : "MIKROE",
-                'hidden' : True,
-                'type' : "mcu_schemas",
-                'hash' : current_hash,
-                'version' : new_version,
-                'created_at': asset['created_at'],
-                'updated_at': asset['updated_at'],
-                'category': "MCU Package",
-                'download_link': asset['browser_download_url'],
-                'download_link_api': asset['url'],
-                'package_changed' : check_version,
-                'install_location' : f"%APPLICATION_DATA_DIR%/schemas{suffix}.json",
-                'gh_package_name': f"schemas{suffix}.json"
-            }
-        else:
-            metadata_item = find_item_by_name(metadata_content[0], name_without_extension)
-            if len(metadata_content) > 1:
-                previous_metadata_item = find_item_by_name(metadata_content[1], name_without_extension)
-            else:
-                previous_metadata_item = find_item_by_name(metadata_content[0], name_without_extension)
-
-            if metadata_item:
-                if previous_metadata_item:
-                    update_package = metadata_item['hash'] != previous_metadata_item['hash']
-                else:
-                    update_package = True
-
-                package_name = name_without_extension
-                if 'database' in name_without_extension:
-                    package_name = 'database'
-                    if ('dev' in name_without_extension) and ('test' in index_name):
-                       print("Database test version.")
-                    elif ('dev' not in name_without_extension) and ('live' in index_name):
-                       print("Database live version.")
-                    else:
-                        continue
-
-                current_hash, index_hash, check_version, new_version, existed, previous_version = check_version_and_hash(es, index_name, asset['url'], token, name_without_extension)
-
-                if keep_previous_date:
-                    publish_date = resolve_publish_date(es, index_name, name_without_extension)
-                    # Revert to current date if not updated correctly
-                    publish_date = published_at if not publish_date else publish_date
-                else:
-                    publish_date = published_at
-
-                current_version = metadata_item['version']
-                if index_hash and current_hash:
-                    if not existed:
-                        update_package = True
-                    else:
-                        if current_hash == index_hash:
-                            update_package = False
-                        else:
-                            update_package = True
-                            current_version = new_version
-
-                if keep_previous_date:
-                    current_version = metadata_item['version']
-
+            if 'mikrosdk' == name_without_extension:
+                asset_version_previous = version_index
+                publish_date = published_at
                 doc = {
-                    'name': package_name,
-                    'display_name' : metadata_item['display_name'],
-                    'author' : "MIKROE",
-                    'hidden' : metadata_item['hidden'],
-                    'type' : metadata_item['type'],
-                    'version' : current_version,
-                    'created_at': asset['created_at'],
-                    'updated_at': asset['updated_at'],
+                    'name': name_without_extension,
+                    'display_name': "mikroSDK",
+                    'author': 'MIKROE',
+                    'hidden': False,
+                    'type': 'sdk',
+                    'version': version,
+                    'created_at' : asset['created_at'],
+                    'updated_at' : asset['updated_at'],
                     'published_at': publish_date,
-                    'hash': current_hash,
-                    'category': metadata_item['category'],
+                    'category': 'Software Development Kit',
                     'download_link': asset['browser_download_url'],
                     'download_link_api': asset['url'],
-                    'package_changed' : update_package or force,
-                    'install_location' : metadata_item['install_location'],
+                    'install_location' : "%APPLICATION_DATA_DIR%/packages/sdk",
+                    'package_changed': version != version_index,
+                    'gh_package_name': "mikrosdk.7z",
+                    'link_github': "https://github.com/MikroElektronika/mikrosdk_v2"
+                }
+            elif asset['name'].startswith('board') or \
+                asset['name'].startswith('mikromedia') or \
+                asset['name'].startswith('clicker') or \
+                asset['name'].startswith('kit') or \
+                asset['name'].startswith('flip') or \
+                asset['name'].startswith('mcu_card') or \
+                asset['name'].startswith('pim') or \
+                'mcucard' in asset['name'] or \
+                'mcu_card' in asset['name'] or \
+                'micromod' in asset['name'] or \
+                asset['name'].startswith('sibrain'):
+
+                # Set new version to be 1.0.0 by default
+                asset_version_new = '1.0.0'
+                # Get the indexed version
+                asset_version_previous = check_from_index_version(name_without_extension, indexed_items)
+                # Set hash to be None by default
+                hash_new = None
+                # If current item is already indexed
+                if name_without_extension in index_asset_names:
+                    # If there is an info about hash in metadata for current release (normally it should have it always)
+                    if 'hash' in metadata_content[0]['packages'][package_names[0][name_without_extension]]:
+                        # Set version to be as for index asset
+                        asset_version_new = asset_version_previous
+                        # Get hash info for current item from latest release metadata.json
+                        metadata_hash = metadata_content[0]['packages'][package_names[0][name_without_extension]]['hash']
+                        # Get indexed hash info for current item
+                        hash_indexed = check_from_index_hash(name_without_extension, indexed_items)
+                        # If hash from current metadata is not the same as indexed hash
+                        if metadata_hash != hash_indexed:
+                            # Increase the index version
+                            asset_version_new = increment_version(asset_version_previous)
+                            # Set the index hash to be as in metadata
+                            hash_new = metadata_hash
+                        # Else leave it to be the same
+                        else:
+                            hash_new = hash_indexed
+                # If current item is not indexed
+                else:
+                    # If there is an info about hash in metadata for current release (normally it should have it always)
+                    if 'hash' in metadata_content[0]['packages'][package_names[0][name_without_extension]]:
+                        # Set hash to be as in metadata.json for current release
+                        hash_new = metadata_content[0]['packages'][package_names[0][name_without_extension]]['hash']
+
+                # Get valid package name from metadata,json
+                for each_package in metadata_content[0]['packages']:
+                    if metadata_content[0]['packages'][each_package]['package_name'] == name_without_extension:
+                        package_name = metadata_content[0]['packages'][each_package]['display_name']
+                        break
+
+                publish_date = published_at
+
+                doc = {
+                    'name': metadata_content[0]['packages'][package_name]['package_name'],
+                    'display_name': metadata_content[0]['packages'][package_name]['display_name'],
+                    'author': 'MIKROE',
+                    'hidden': False,
+                    "icon": re.sub(r'(general_files/)(.*?)(/resources)', r'\1master\3', metadata_content[0]['packages'][package_name]['icon']),
+                    'type': metadata_content[0]['packages'][package_name]['type'],
+                    'version': asset_version_new,
+                    'created_at' : asset['created_at'],
+                    'updated_at' : asset['updated_at'],
+                    'published_at': publish_date,
+                    'category': metadata_content[0]['packages'][package_name]['category'],
+                    'download_link': asset['browser_download_url'],
+                    'download_link_api': asset['url'],
+                    "install_location" : metadata_content[0]['packages'][package_name]['install_location'],
+                    'package_changed': asset_version_previous != asset_version_new,
+                    'show_package_info': True,
+                    'hash': hash_new,
                     'gh_package_name': os.path.splitext(os.path.basename(asset['name']))[0]
                 }
-                if metadata_item['type'] == 'mcu':
-                    doc.update(
-                        {
-                            'dependencies': [
-                                'preinit',
-                                'unit_test_lib',
-                                'mikroe_utils_common'
-                            ],
-                            'mcus': support.fetch_mcu_list(
-                                name_without_extension,
-                                mcu_check_list
-                            )
-                        }
-                    )
 
-        # Update the database version
-        if 'package_name' in locals():
-            if ('database' == package_name):
-                if doc:
-                    doc['version'] = increase_version(db_version, part="patch")
-
-        # Index the document
-        if doc:
-            # Kibana v8 requires _type to be in body in order to have doc_type defined
-            doc['_type'] = '_doc'
-            if re.search(r'^.+\.(json|7z)$', asset['name']) and (update_package or force or (name_without_extension in always_index)):
-                if update_database:
-                    if name_without_extension in always_index:
-                        resp = es.index(index=index_name, doc_type=None, id=name_without_extension, body=doc)
-                        print(f"{resp["result"]} {resp['_id']}")
-                else:
-                    resp = es.index(index=index_name, doc_type=None, id=name_without_extension, body=doc)
+            # Index the document
+            if doc:
+                # If requested to keep previous date, only update the hash value
+                if keep_previous_date and 'hash' in doc:
+                    for item in indexed_items:
+                        package_name = name_without_extension
+                        if item['name'] == package_name:
+                            hash_new = doc['hash']
+                            doc = item
+                            doc['hash'] = hash_new
+                            break
+                # Kibana v8 requires _type to be in body in order to have doc_type defined
+                doc['_type'] = '_doc'
+                if (asset_version_previous != doc['version'] and doc['package_changed']) or (keep_previous_date and 'mikrosdk' != name_without_extension):
+                    resp = es.index(index=index_name, doc_type=None, id=package_id, body=doc)
                     print(f"{resp["result"]} {resp['_id']}")
-                    # Database is indexed as separate ID for both indexes, so skip it in this step
-                    if (name_without_extension in always_index) and ('database' not in name_without_extension):
-                        if ('ES_INDEX_TEST' in os.environ) and ('ES_INDEX_LIVE' in os.environ):
-                            if index_name == os.environ['ES_INDEX_TEST']:
-                                resp = es.index(index=os.environ['ES_INDEX_LIVE'], doc_type=None, id=name_without_extension, body=doc)
-                                print(f"Indexed to LIVE as well.")
-                                print(f"{resp["result"]} {resp['_id']}")
 
-            # Print new version after indexing
-            if previous_version != doc['version'] and True == doc['package_changed']:
-                print(f"\033[95mVersion for asset {name_without_extension} has been updated from {previous_version} to {doc['version']}")
+                    if asset_version_previous != doc['version'] and doc['package_changed']:
+                        print(f'\033[95mVersion for asset {doc['name']} has been updated from {asset_version_previous} to {doc['version']}\033[0m')
+                    # Templates package don't have a publish date
+                    elif keep_previous_date:
+                        if 'templates' not in name_without_extension:
+                            print(f'\033[95mKept the release date for asset {doc['name']} as {doc['published_at']} with the {doc['version']} version. New hash is {doc['hash']}\033[0m')
+                        else:
+                            print(f'\033[95mUpdated hash for {doc['name']} to be {doc['hash']}\033[0m')
 
 def is_release_latest(repo, token, release_version):
     api_headers = get_headers(True, token)
-    url = f'https://api.github.com/repos/{repo}/releases'
-    response = requests.get(url, headers=api_headers)
-    response.raise_for_status()  # Raise an exception for HTTP errors
-    latest_release = support.get_latest_release(response.json())
-    if 'latest' == release_version:
-        return None, True
-    else:
-        return response.json(), release_version == latest_release['tag_name']
 
-def promote_to_latest(releases, repo, token, release_version):
+    latest_release = support.get_latest_release(repo, api_headers)
+    specified_release = support.get_specified_release(repo, api_headers, release_version)
+    if 'latest' == release_version:
+        return True
+    else:
+        return latest_release['tag_name'] == specified_release['tag_name']
+
+def promote_to_latest(repo, token, release_version):
     # Headers for authentication
     headers = {
         "Authorization": f"token {token}",
@@ -474,7 +352,7 @@ def promote_to_latest(releases, repo, token, release_version):
     }
 
     # Step 1: Update the prerelease version and set it as not prerelease
-    selected_release = support.get_specified_release(releases, release_version=release_version)
+    selected_release = support.get_specified_release(repo, headers, release_version)
     if selected_release['prerelease']:
         data_selected_release = {
             "tag_name": selected_release['tag_name'],
@@ -494,7 +372,7 @@ def promote_to_latest(releases, repo, token, release_version):
         raise Exception(f"Failed to update release {selected_release['name']}: {response_1.status_code} - {response_1.text}")
 
     # Step 2: Set the current latest release to prerelease
-    latest_release = support.get_latest_release(releases)
+    latest_release = support.get_latest_release(repo, headers)
     data_latest_release = {
         "prerelease": True
     }
@@ -521,60 +399,6 @@ def promote_to_latest(releases, repo, token, release_version):
 
     return
 
-def index_microchip_packs(es: Elasticsearch, index_name: str):
-    custom_link = 'https://packs.download.microchip.com/index.idx'
-    # Download the index file
-    xml_content = MCHP.download_index_file(custom_link)
-    converted_data, item_list = MCHP.convert_idx_to_json(xml_content)
-    for eachItem in item_list:
-        # Kibana v8 requires _type to be in body in order to have doc_type defined
-        eachItem['_type'] = '_doc'
-        resp = es.index(index=index_name, doc_type=None, id=eachItem['name'], body=eachItem)
-        print(f"{resp["result"]} {resp['_id']}")
-
-def index_codegrip_packs(es: Elasticsearch, index_name, doc_codegrip):
-    package_items = CODEGRIP.convert_item_to_json(doc_codegrip, True)
-
-    # Get the current time in UTC
-    current_time = datetime.now(timezone.utc).replace(microsecond=0)
-    # If you specifically want the 'Z' at the end instead of the offset
-    published_at = current_time.isoformat().replace('+00:00', 'Z')
-    # Get the current date and time in UTC
-    current_date = datetime.now().date()
-
-    for package in package_items:
-        package_release_date = datetime.strptime(package_items[package]['release_date'], "%Y-%m-%dT%H:%M:%SZ").date()
-        package_release_date_time = datetime.strptime(package_items[package]['release_date'], "%Y-%m-%dT%H:%M:%SZ")
-        # Release only for packages with release date lower or equal than current date
-        if package_release_date <= current_date:
-            previous_version, new_version, mcus_to_index = CODEGRIP.get_version(es, index_name, package_items[package]['package_name'], package_items[package]['mcus'], package_items[package]['package_version'])
-            if previous_version != new_version and len(mcus_to_index):
-                doc = {
-                    "name": package_items[package]['package_name'],
-                    "display_name": package_items[package]['display_name'],
-                    "author": "MIKROE",
-                    "hidden": False,
-                    "type": "programmer_dfp",
-                    "version": new_version,
-                    "package_version": package_items[package]['package_version'],
-                    "published_at": package_release_date_time.isoformat().replace('+00:00', 'Z'),
-                    "category": "CODEGRIP Device Pack",
-                    "download_link": package_items[package]['download_link'],
-                    "package_changed": True,
-                    "install_location": package_items[package]['install_location'],
-                    "dependencies": json.loads(package_items[package]['dependencies']),
-                    "mcus": mcus_to_index
-                }
-
-                if previous_version:
-                    doc["published_at"] = published_at
-
-                # Kibana v8 requires _type to be in body in order to have doc_type defined
-                doc['_type'] = '_doc'
-                resp = es.index(index=index_name, doc_type=None, id=package_items[package]['package_name'], body=doc)
-
-                print(f"{resp["result"]} {resp['_id']}")
-                print(f"\033[95mVersion for asset {package_items[package]['package_name']} has been updated from {previous_version} to {new_version}")
 
 if __name__ == '__main__':
     # First, check for arguments passed
@@ -592,33 +416,17 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description="Upload directories as release assets.")
     parser.add_argument("repo", help="Repository name, e.g., 'username/repo'")
     parser.add_argument("token", help="GitHub Token")
+    parser.add_argument("release_version", help="Selected release version to index", type=str)
     parser.add_argument("select_index", help="Provided index name")
-    parser.add_argument('doc_codegrip', type=str, help='Spreadsheet table download link.')
-    parser.add_argument("force_index", help="If true will update packages even if hash is the same", type=str2bool)
-    parser.add_argument("release_version", help="Selected release version to index to current database", type=str)
-    parser.add_argument("update_database", help="If true will update database.7z", type=str2bool)
     parser.add_argument("promote_release_to_latest", help="Sets current release as latest", type=str2bool, default=False)
-    parser.add_argument("--es_host", help="Elasticsearch host value", default="")
-    parser.add_argument("--es_user", help="Elasticsearch username value", default="")
-    parser.add_argument("--es_password", help="Elasticsearch password value", default="")
     parser.add_argument("--keep_previous_dates", help="Repacks and uploads all packages with new copyright year, but keeps previous release dates.", type=str2bool, default=False)
     args = parser.parse_args()
-
-    # For local debug purposes
-    if args.es_host and args.es_user and args.es_password:
-        es_host = args.es_host
-        es_user = args.es_user
-        es_password = args.es_password
-    else:
-        es_host = os.environ['ES_HOST']
-        es_user = os.environ['ES_USER']
-        es_password = os.environ['ES_PASSWORD']
 
     # Elasticsearch instance used for indexing
     num_of_retries = 1
     print("Trying to connect to ES.")
     while True:
-        es = Elasticsearch([es_host], http_auth=(es_user, es_password))
+        es = Elasticsearch([os.environ['ES_HOST']], http_auth=(os.environ['ES_USER'], os.environ['ES_PASSWORD']))
         if es.ping():
             break
         # Wait 1 second and try again if connection fails
@@ -630,28 +438,17 @@ if __name__ == '__main__':
 
         time.sleep(1)
 
-    # Remove any previous multiple indexes, if any
-    db_version = remove_duplicate_indexed_files(
-        es, args.select_index
-    )
-
-    # Index microchip device family packs
-    index_microchip_packs(es, args.select_index)
-    index_codegrip_packs(es, args.select_index, args.doc_codegrip)
-
     # Now index the new release
     index_release_to_elasticsearch(
         es, args.select_index,
         fetch_release_details(args.repo, args.token, args.release_version),
-        args.token, args.force_index,
-        args.update_database,
-        db_version,
-        args.keep_previous_dates
+        args.token,
+        args.keep_previous_dates,
     )
 
     # And then promote to latest if requested
     if (args.promote_release_to_latest):
         # If current release isn't latest already
-        releases, is_latest = is_release_latest(args.repo, args.token, args.release_version)
+        is_latest = is_release_latest(args.repo, args.token, args.release_version)
         if (not is_latest):
-            promote_to_latest(releases, args.repo, args.token, args.release_version)
+            promote_to_latest(args.repo, args.token, args.release_version)
