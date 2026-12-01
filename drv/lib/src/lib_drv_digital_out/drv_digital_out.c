@@ -124,3 +124,6 @@ int misra_demo(int a)
 out:
     return x;
 }
+
+#define _DEMO_FLAG 1
+#define DEMO_SQUARE(x) x*x
