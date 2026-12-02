@@ -118,7 +118,7 @@ uint8_t digital_out_read( digital_out_t *out )
 
 static int misra_demo(int a)
 {
-    int x;
+    int x = 0;
     if (0 == a)
     {
         x = a / 2;
@@ -126,5 +126,4 @@ static int misra_demo(int a)
     return x;
 }
 
-#define _DEMO_FLAG 1
 #define DEMO_SQUARE(x) x*x
