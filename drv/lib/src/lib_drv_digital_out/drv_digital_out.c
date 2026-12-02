@@ -116,10 +116,10 @@ uint8_t digital_out_read( digital_out_t *out )
 
 // ------------------------------------------------------------------------- END
 
-int misra_demo(int a)
+static int misra_demo(int a)
 {
     int x;
-    if (a) goto out;
+    if (0 != a) goto out;
     x = a / 2;
 out:
     return x;
