@@ -119,9 +119,10 @@ uint8_t digital_out_read( digital_out_t *out )
 static int misra_demo(int a)
 {
     int x;
-    if (0 != a) goto out;
-    x = a / 2;
-out:
+    if (0 == a)
+    {
+        x = a / 2;
+    }
     return x;
 }
 
