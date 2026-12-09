@@ -7,6 +7,7 @@ name: MISRA C:2012 Check
 # The analysis itself is not in this repository: the script is downloaded from the automations repository.
 #   secrets.MISRA_CHECK_SCRIPT_URL      URL of misra_pr_check.py                                     (required)
 #   secrets.MISRA_CHECK_SCRIPT_SHA256   expected SHA-256 of that file; the run stops on a mismatch   (optional)
+#   secrets.MISRA_CPPCHECK_VERSION      cppcheck release, e.g. 2.17.0; default 2.16.0, the tested one (optional)
 # The URL is the raw file in the private automations repository; the Mikroe Actions App token (contents: read on
 # automations only) is sent with the download.
 # Per-repository settings: .github/misra/*.txt (excludes, defines, suppressions; see .github/misra/README.md).
@@ -39,21 +40,24 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 340
+    env:
+      # Read by misra_pr_check.py (setup, check) and part of the cppcheck cache key
+      MISRA_CPPCHECK_VERSION: ${{ secrets.MISRA_CPPCHECK_VERSION || '2.16.0' }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           # The PR head (not the merge commit): line numbers must match the branch the fixes go to.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0   # full history, needed to diff against the base branch
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
       - name: Authorize Mikroe Actions App (read access to the MISRA script in automations)
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@v3
         id: app-token
         with:
           app-id: ${{ vars.MIKROE_ACTIONS }}
@@ -86,20 +90,20 @@ jobs:
 
       - name: Restore cppcheck build
         id: cppcheck-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: ~/.cache/misra_check
-          key: ${{ runner.os }}-cppcheck-2.16.0
+          key: ${{ runner.os }}-cppcheck-${{ env.MISRA_CPPCHECK_VERSION }}
 
       - name: Build cppcheck (only when not cached)
         run: python "$MISRA_SCRIPT" setup
 
       - name: Save cppcheck build
         if: steps.cppcheck-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: ~/.cache/misra_check
-          key: ${{ runner.os }}-cppcheck-2.16.0
+          key: ${{ runner.os }}-cppcheck-${{ env.MISRA_CPPCHECK_VERSION }}
 
       - name: Run MISRA analysis
         id: check
@@ -126,7 +130,7 @@ jobs:
       - name: Upload MISRA report
         id: upload
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: misra-report    # misraApply.yaml and the local PC look for this name
           path: misra_report/
