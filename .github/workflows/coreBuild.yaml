@@ -114,7 +114,7 @@ jobs:
         with:
           name: core-build-plan
           path: plan/plan.json
-          retention-days: 30
+          retention-days: 7
 
   build:
     name: ${{ matrix.job.name }}
@@ -157,7 +157,7 @@ jobs:
           name: core-build-result-${{ matrix.job.id }}
           path: result
           if-no-files-found: ignore
-          retention-days: 30
+          retention-days: 7
 
   report:
     name: Report
@@ -199,4 +199,4 @@ jobs:
         with:
           name: core-build-report
           path: report
-          retention-days: 90
+          retention-days: 7

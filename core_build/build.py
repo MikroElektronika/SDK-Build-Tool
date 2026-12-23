@@ -72,9 +72,12 @@ def install_necto(channel, compiler_package):
         log(f'Not complete (exit code {code}): {(out + err)[-1500:]}')
     else:
         raise RuntimeError(f'The NECTO installer did not install {compiler_package}')
-    # The installer leaves these for NECTO's first start to move; the tools look for them in APP
-    if (HOME / 'instance_uuid.txt').is_file():
-        shutil.move(HOME / 'instance_uuid.txt', APP / 'instance_uuid.txt')
+    # The installer leaves these for NECTO's first start to move. The number in instance_uuid.txt leads the tools
+    # to the data folder (NECTOStudio.conf); it is written next to the installer.
+    instance = WORK / 'instance_uuid.txt'
+    if not instance.is_file():
+        raise RuntimeError('The NECTO installer wrote no instance_uuid.txt')
+    shutil.move(instance, APP / 'instance_uuid.txt')
     if (APP / 'installer_tmp').is_file():
         (APP / 'installer_tmp').replace(APP / 'installer')
     return {name: installed.get(name, {}).get('version', '') for name in ('necto_application', 'mikrosdk', compiler_package)}
@@ -162,7 +165,7 @@ def install_core_packages(names, metadata):
     return errors
 
 
-def extract_setups(compiler, env):
+def extract_setups(compiler, env, out_dir):
     '''{MCU uid: setup file} written by the tool, marked as bare metal.'''
     folder = WORK / 'setups'
     shutil.rmtree(folder, ignore_errors=True)
@@ -178,8 +181,9 @@ def extract_setups(compiler, env):
     missing = folder / 'missingDefs.txt'
     lost = missing.read_text(encoding='utf-8').split('\n') if missing.is_file() else []
     log(f'{len(setups)} setups extracted (exit code {code}), {len([x for x in lost if x])} without a definition file')
-    if not setups:
-        log((out + err)[-3000:])
+    if not setups and not any(lost):
+        (out_dir / 'extract.log').write_text(f'{out}\n===== stderr\n{err}', encoding='utf-8')
+        raise RuntimeError('recursive_build_tool extracted no setup at all (see extract.log in the artifact of this job)')
     return setups, {common.normal(Path(line).stem): line for line in lost if line}
 
 
@@ -346,7 +350,7 @@ def main():
         packages = sorted({item['package'] for item in items})
         log(f'Installing {len(packages)} core packages')
         errors = install_core_packages(packages, metadata)
-        setups, lost = extract_setups(compiler, env)
+        setups, lost = extract_setups(compiler, env, out)
 
         ready = []
         for item in items:

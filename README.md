@@ -49,6 +49,7 @@ gh workflow run coreBuild.yaml -R MikroElektronika/SDK-Build-Tool -f mcus="STM32
 * **Mattermost**: numbers by compiler and vendor and the most frequent causes, with a link to the run.
 * **Summary** on the page of the run: the same, and every failed build with its error.
 * **`core-build-report`** artifact: `results.csv` (every build), `results.json`, and the full log of each failed build.
+  GitHub keeps it for 7 days (the maximum set for this repository), so `failed:<run id>` works that long.
 
 The run is red when a build failed or was not done.
 
