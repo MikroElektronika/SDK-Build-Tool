@@ -298,7 +298,7 @@ def link_inputs_used(setup, folder):
 
 ERROR_LINES = re.compile(r'(?:\berror\b\s*(?:\[[^\]]*\])?\s*[:(]|CMake Error|undefined (?:reference|symbol)|multiple definition|'
                          r'syntax error|unrecognized|unresolved|region .* overflowed|will not fit|No such file|cannot find|not found|FAILED)', re.IGNORECASE)
-NOISE = re.compile(r'^(?:ninja: build stopped|FAILED:|\s*$)|Configuring incomplete|ld returned \d|linker command failed|'
+NOISE = re.compile(r': (?:note|warning):|^(?:ninja: build stopped|FAILED:|\s*$)|Configuring incomplete|ld returned \d|linker command failed|'
                    r'subcommand failed|^ClickBuilder failed', re.IGNORECASE)
 
 

@@ -74,6 +74,7 @@ class Output(unittest.TestCase):
 
     def test_first_error(self):
         self.assertEqual(build.first_error('ok\n/a/b/x.c:3:1: error: bad\nninja: build stopped: subcommand failed.'), 'x.c:3:1: error: bad')
+        self.assertEqual(build.first_error("cc1: note: unrecognized command-line option '-W'\nb.h:2:1: error: x"), 'b.h:2:1: error: x')
         self.assertIn('syntax error', build.first_error('/b/ld:/a/m.ld:1: syntax error\ncollect2: error: ld returned 1 exit status\nClickBuilder failed'))
         self.assertIn('LSE', build.first_error('CMake Error at /x/CMakeLists.txt:12 (message):\n\n  LSE missing\n\nConfiguring incomplete'))
 
