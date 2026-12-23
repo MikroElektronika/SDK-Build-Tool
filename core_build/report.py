@@ -208,7 +208,9 @@ def post(url, text):
     body = json.dumps({'text': text}).encode()
     for attempt in range(1, 4):
         try:
-            request = urllib.request.Request(url, data=body, headers={'Content-Type': 'application/json'})
+            request = urllib.request.Request(url, data=body, headers={
+                # Mattermost's proxy refuses the default name of Python's urllib
+                'Content-Type': 'application/json', 'User-Agent': 'core-build'})
             with urllib.request.urlopen(request, timeout=60):
                 return True
         except urllib.error.HTTPError as error:
