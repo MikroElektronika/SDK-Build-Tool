@@ -41,6 +41,8 @@ def load(db_path):
                         'chip': uid, 'packages': _json(package), 'compilers': []}
     for device in devices.values():
         if device['card']:
+            # No package of its own and not supported by mikroSDK: a card of the older mikroC SDKs only
+            device['legacy'] = not device['packages'] and not device['sdk']
             # The tool takes the core package of a card from the MCU on it
             device['chip'] = cards[device['uid']] or device['chip']
             device['packages'] = devices.get(device['chip'], device)['packages']
@@ -51,13 +53,17 @@ def load(db_path):
     for board, uid in db.execute('SELECT board_uid, device_uid FROM BoardToDevice'):
         if uid in devices:
             pairs[board].add(uid)
+    # Boards of the older mikroC SDKs only: mikroSDK has no files for them
+    linked = defaultdict(set)
+    for sdk, uid in db.execute('SELECT sdk_uid, board_uid FROM SDKToBoard'):
+        linked[uid].add(sdk.startswith('mikrosdk_v2'))
     boards = []
     for uid, name, vendor, config, soldered, default in db.execute(
             'SELECT uid, name, vendor, sdk_config, soldered_device, default_device FROM Boards ORDER BY uid'):
-        if uid.upper().startswith(('GENERIC', 'CUSTOM_BOARD')):
+        if uid.upper().startswith(('GENERIC', 'CUSTOM_BOARD')) or linked[uid] == {False}:
             continue
         mcus = sorted(pairs[uid])
-        main = next((d for d in (soldered, default) if d in devices), None) or (mcus[0] if mcus else None)
+        main = next((d for d in (soldered, default) if d in pairs[uid]), None) or (mcus[0] if mcus else None)
         boards.append({'uid': uid, 'name': name or uid, 'vendor': vendor or 'Unknown', 'main': main, 'mcus': mcus,
                        'config': _json(config).get('_MSDK_BOARD_NAME_', '')})
     db.close()
@@ -90,7 +96,7 @@ def candidates(boards, devices, kind, every):
                           for uid in board['mcus'] if uid != board['main']]
     if kind != 'Boards':
         for uid, device in sorted(devices.items()):
-            if device['card']:
+            if device['card'] and not device.get('legacy'):
                 # Its own board when a board has it as the default one
                 host = min(card_boards[uid], key=lambda b: (b['main'] != uid, b['uid']), default=None)
                 found.append({'uid': uid, 'board': host and host['uid'], 'mcu': uid, 'vendor': device['vendor'], 'kind': 'card'})

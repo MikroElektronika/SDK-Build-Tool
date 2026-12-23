@@ -141,7 +141,20 @@ def prepare_database(source_dir, sdk_version, uids, pairs=None):
                 db.execute(f'DELETE FROM main."{table}" WHERE {column} NOT IN (SELECT uid FROM {wanted})')
     if pairs is not None:
         db.execute('DELETE FROM BoardToDevice WHERE NOT EXISTS (SELECT 1 FROM Pairs WHERE board = board_uid AND device = device_uid)')
+    if pairs is not None:
+        # The tool looks at the first socket only, and for MCU cards only if it is one of these three.
+        # A board with DIP sockets and a card socket would not get its card.
+        for board in sorted({b for b, _ in pairs}):
+            if all(db.execute('SELECT 1 FROM DeviceDetails WHERE uid = ? AND is_mcu_card = 1', (d,)).fetchone() for b, d in pairs if b == board):
+                sockets = {s for s, in db.execute('SELECT socket_uid FROM BoardToSocket WHERE board_uid = ?', (board,))}
+                if not sockets & {'SIBRAIN_SOCKET', 'MCU_CARD_V7', 'M2_SOCKET'}:
+                    db.execute('DELETE FROM BoardToSocket WHERE board_uid = ?', (board,))
+                    db.execute("INSERT INTO BoardToSocket (board_uid, socket_uid) VALUES (?, 'M2_SOCKET')", (board,))
     db.execute('DELETE FROM DeviceDetails WHERE uid NOT IN (SELECT uid FROM Wanted)')
+
+    if pairs is None:
+        # For XC8 the tool lists a GENERIC board only if one of its MCUs has a necto_config, which not all have here
+        db.execute("UPDATE Devices SET necto_config = '{}' WHERE ifnull(necto_config, '') = ''")
 
     # The tool takes the newest SDK marked as installed; NECTO marks it when it starts, the installer does not
     row = db.execute("SELECT uid FROM SDKs WHERE name LIKE 'mikroSDK%' AND version = ? AND uid LIKE 'mikrosdk\\_v%' ESCAPE '\\'",
@@ -181,10 +194,15 @@ def run_extract(compiler, env, bare, folder):
     '''([(setup file, setup)], [missing definition files], output) of the tool.'''
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True)
+    # The tool names the file after the board and does not create the folder for a name with a slash
+    db = sqlite3.connect(DATA / 'databases' / 'necto_db.db')
+    for (uid,) in db.execute("SELECT uid FROM Boards WHERE uid LIKE '%/%'"):
+        (folder / uid).parent.mkdir(parents=True, exist_ok=True)
+    db.close()
     code, out, err = run([TOOL, 'extract', '-c', compiler, '-i', folder, '-k', 'true' if bare else 'false',
                           '-b', 'false', '-r', '.+'], 1800, env=env)
     setups = []
-    for path in sorted(folder.glob('*.json')):
+    for path in sorted(folder.rglob('*.json')):
         setup = json.loads(path.read_text(encoding='utf-8'))
         # -k true lists what mikroSDK does not support too, but the setups are written as "not bare metal"
         if setup['sdk']['isBareMetal'] != bare:
