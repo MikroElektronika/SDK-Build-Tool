@@ -1,6 +1,0 @@
-if(${_MSDK_BOARD_NAME_} STREQUAL "BOARD_RSSK_RA4L1")
-    set(BOARD_PATH "include/boards/board_rssk_ra4l1")
-    set(MCU_CARD FALSE)
-    set(SHIELD FALSE)
-    set(DIP_SOCKET FALSE)
-endif()

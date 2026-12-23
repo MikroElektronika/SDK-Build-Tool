@@ -1,6 +1,0 @@
-if(${_MSDK_BOARD_NAME_} STREQUAL "AT90USBKEY_BOARD")
-    set(BOARD_PATH "include/boards/board_at90usbkey")
-    set(MCU_CARD FALSE)
-    set(SHIELD FALSE)
-    set(DIP_SOCKET FALSE)
-endif()

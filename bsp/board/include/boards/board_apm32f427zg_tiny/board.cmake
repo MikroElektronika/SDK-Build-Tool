@@ -1,6 +1,0 @@
-if(${_MSDK_BOARD_NAME_} STREQUAL "BOARD_APM32F427ZG_TINY")
-    set(BOARD_PATH "include/boards/board_apm32f427zg_tiny")
-    set(MCU_CARD FALSE)
-    set(SHIELD FALSE)
-    set(DIP_SOCKET FALSE)
-endif()

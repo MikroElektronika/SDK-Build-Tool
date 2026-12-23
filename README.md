@@ -1,117 +1,70 @@
-# mikroSDK 2.0 ｜ ![GitHub Release](https://img.shields.io/github/v/release/MikroElektronika/mikrosdk_v2?style=for-the-badge)
+# Core package build check
 
-![GitHub Issues](https://img.shields.io/github/issues/MikroElektronika/mikrosdk_v2?style=plastic&label=Issues) ![GitHub PRs](https://img.shields.io/github/issues-pr/MikroElektronika/mikrosdk_v2?style=plastic&label=Pull%20Requests) ![Features](https://img.shields.io/github/issues-search/MikroElektronika/mikrosdk_v2?query=is%3Aissue%20is%3Aopen%20%22%5BFEATURE%5D%22%20in%3Atitle&label=Features&style=plastic) ![User Requests](https://img.shields.io/github/issues/MikroElektronika/mikrosdk_v2/user-request?label=User%20Requests&style=plastic)
+Builds the MCUs of [core_packages](https://github.com/MikroElektronika/core_packages) for a **bare metal** setup with
+NECTO Studio's own `recursive_build_tool`, and posts the result to Mattermost.
 
----
-## About
+For every MCU and compiler:
 
-**mikroSDK 2.0** is an embedded software development framework designed to simplify</br>
-and accelerate application development on **Mikroe** hardware platform,</br>
-specifically for [**Click Boards&trade;**](https://github.com/MikroElektronika/mikrosdk_click_v2) and other extension board drivers, on a wide range</br>
-of microcontroller vendors and architectures. It includes peripheral libraries</br>
-and drivers, middleware, board support, and application layer libraries like</br>
-Graphic Library, Visual TFT, Logger, Console and many more to come (eg. HID, FAT32 etc.).</br>
-It also comes with examples and user documentation. **mikroSDK 2.0** applications can</br>
-be reused on any **mikroSDK 2.0** compatible platform.
+1. the core package is configured, built and installed (`def`, `system`, `interrupts`, delays, …);
+2. NECTO's empty project is linked with it, using the startup file and linker script NECTO picks for that MCU.
 
-**mikroSDK 2.0** platform can be extended by Components which are [**Click Boards&trade;**](https://github.com/MikroElektronika/mikrosdk_click_v2) and</br>
-other extension board drivers.
+mikroSDK itself is not built. The packages come from the core_packages **releases**, so new packages can be checked
+as soon as they are uploaded, before they are indexed.
 
-Board support comes with definitions for pin connections between microcontroller,</br>
-MCU card and board sockets (eg. [**mikroBUS&trade;**](https://www.mikroe.com/mikrobus)) and special function pinouts,</br>
-so you can easily map your driver or application to the board.
+## Running it
 
-The peripheral driver library simplifies and unifies usage of microcontrollers,</br>
-so reading a microcontroller's user manual, in most cases, is not necessary.</br>
-It also allows writing portable and re-usable applications.
+**Actions → Build core packages (bare metal) → Run workflow**, or:
 
-## Design Goals
+```
+gh workflow run coreBuild.yaml -R MikroElektronika/SDK-Build-Tool -f mcus="STM32F4 GD32F103CBT6"
+```
 
-- Standard C.
-  - Large code base can be easely reused with other platforms (Linux, Arduino).
-- Fast development.
-  - Simplify developing applications with portability, fast prototyping in mind,</br>
-    minimal impact on performance.
-- Ease of use.
-  - Simplifies the usage of microcontrollers, providing an abstraction to the</br>
-    hardware and high-value middleware.
-- Layered and modular software architecture.
+| Input | Meaning |
+|:--|:--|
+| `mcus` | What to build, see below. Empty: everything of the chosen vendor. |
+| `vendor` | Limits the selection to one vendor. |
+| `compiler` | All compilers, GCC & Clang (ARM, RISC-V, RX and RL78), GCC, Clang, XC, or mikroC. |
+| `coverage` | Every selected MCU, or only 3 or 1 per core package for a quick check. |
+| `necto`, `database` | live, development or experimental. |
+| `database_branch` | Use the database of a general_packages branch, e.g. one of an open pull request. |
+| `notify` | Send the Mattermost message. |
 
-## Architecture diagram
+`mcus` takes any number of these, separated by spaces or commas:
 
-*This is the basic architecture diagram.*
+| Write | Selects |
+|:--|:--|
+| `STM32F407ZG` | that MCU |
+| `STM32F4` | all MCUs that start with it |
+| `STM32F4*ZG`, `/^GD32F(1\|3)/` | a pattern, a regular expression (no spaces in it) |
+| `arm_gcc_clang_stm32f4x` | the MCUs of a core package |
+| `SiliconLabs` | the MCUs of a vendor (no spaces) |
+| `core:M33` | the MCUs with that core |
+| `family:…`, `package:…`, `vendor:…` | the same, when a name alone is not clear |
+| `updated:12h`, `updated:2d` | the packages uploaded to a release in that time |
+| `failed:<run id>` | what did not pass in an earlier run |
+| `ALL` | everything |
 
-<p align="left">
-  <img src=https://help.mikroe.com/sdk_overview.png height=500px alt="mikroSDK 2.0 diagram">
-</p>
+## Results
 
-## Peripheral Libraries (HAL)
+* **Mattermost**: numbers by compiler and vendor and the most frequent causes, with a link to the run.
+* **Summary** on the page of the run: the same, and every failed build with its error.
+* **`core-build-report`** artifact: `results.csv` (every build), `results.json`, and the full log of each failed build.
 
-Provides common peripheral functionality, abstracting the hardware peripheral</br>
-register access. The interface hides the register access details and various</br>
-MCU peripheral instantiation differences so that the application can be</br>
-abstracted from the low-level hardware details.
+The run is red when a build failed or was not done.
 
-## Peripheral Drivers (DRV)
+## Limits
 
-The Driver specification is a software API which describes peripheral driver</br>
-interfaces for middle-ware stacks and user applications. It adds higher level</br>
-functionality, implementing common protocols, handling multiple clients for</br>
-peripheries and their re-initialization.
+* 256 jobs per run and 6 hours per job: the builds are split into jobs of about 40 minutes, one compiler each. A job
+  that comes near the limit stops, and reports the rest as "not built"; `failed:<run id>` continues there.
+* 20 jobs at a time for the whole organization: a run uses 15 at most.
+* 10 workflow inputs: there are 8.
 
-## Components
+## Setup
 
-Wide range of reusable driver libraries for [**Click Boards&trade;**](https://github.com/MikroElektronika/mikrosdk_click_v2) and</br>
-extension boards. The component should use peripheral drivers (DRV) to</br>
-communicate with MCU peripherals and board support to port driver to/br>
-specific pin mappings.
+Secret `MATTERMOST_CORE_PACKAGES_INFO`: the webhook of the channel, as in core_packages. Without it the run works, but
+sends no message.
 
-## Board support
+## Code
 
-Board support consists of pin mappings for sockets and other special function</br>
-pins. It maps specific board pins to MCU target pins. It can also contain other</br>
-useful information necessary for drivers to work properly on the board.
-
-## API
-
-High level libraries for commonly used services, so developers do not need to</br>
-reinvent the wheel, shortening development cycles. It comes with new improved</br>
-Graphic library, Visual TFT library for GUI applications, Logger,</br>
-Console framework, Input library, and many more to come.
-
-## Key Features
-
-* Application framework for abstraction and code re-usability.
-* Layered architecture.
-* Simplified microcontroller common usage.
-* Easy development of Click drivers.
-
-## Release notes ( roadmap )
-
-The [release notes](https://docs.mikroe.com/mikrosdk/user-manual/general/roadmap) detail the current release.</br>
-You can also find information about previous versions.
-Just follow the link provided.
-
-## User manual
-
-mikroSDK 2.0 user manual can be found [HERE](https://docs.mikroe.com/mikrosdk/user-manual/).
-
-## Whitepaper
-
-mikroSDK 2.0 whitepaper documentation can be found [HERE](https://download.mikroe.com/documents/mikrosdk/mikrosdk-v2.0-white-paper-avg-2020.pdf).
-
-## Reference manual
-
-mikroSDK 2.0 reference manual can be found [HERE](https://docs.mikroe.com/mikrosdk/ref-manual/index.html).
-
-## License
-
-The software is provided under [Mikroe Software License Agreement](https://www.mikroe.com/legal/software-license-agreement).</br>
-Contributions to this project are accepted under the same license.</br>
-
-Alternatively, this file may be used for</br>
-non-commercial projects under the terms of the GNU Lesser</br>
-General Public License version 3 as published by the Free Software</br>
-Foundation. Click [HERE](https://www.gnu.org/licenses/lgpl-3.0.html) to see the license.
-
----
+`core_build/plan.py` selects and splits, `core_build/build.py` installs NECTO and builds one job, and
+`core_build/report.py` makes the report. Tests: `python3 -m unittest discover tests`.

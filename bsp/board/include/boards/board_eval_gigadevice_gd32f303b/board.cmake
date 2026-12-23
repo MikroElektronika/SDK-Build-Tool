@@ -1,6 +1,0 @@
-if(${_MSDK_BOARD_NAME_} STREQUAL "BOARD_EVAL_GIGADEVICE_GD32F303B")
-    set(BOARD_PATH "include/boards/board_eval_gigadevice_gd32f303b")
-    set(MCU_CARD FALSE)
-    set(SHIELD FALSE)
-    set(DIP_SOCKET FALSE)
-endif()

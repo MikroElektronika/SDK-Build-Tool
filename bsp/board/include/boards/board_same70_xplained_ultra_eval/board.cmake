@@ -1,5 +1,0 @@
-if(${_MSDK_BOARD_NAME_} STREQUAL "SAM_E70_XPLAINED_ULTRA_EVALUATION_KIT")
-    set(BOARD_PATH "include/boards/board_same70_xplained_ultra_eval")
-    set(MCU_CARD FALSE)
-    set(SHIELD FALSE)
-endif()

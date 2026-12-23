@@ -1,6 +1,0 @@
-if(${_MSDK_BOARD_NAME_} STREQUAL "BOARD_NUMAKER_M5531")
-    set(BOARD_PATH "include/boards/board_numaker_m5531")
-    set(MCU_CARD FALSE)
-    set(SHIELD TRUE)
-    set(DIP_SOCKET FALSE)
-endif()

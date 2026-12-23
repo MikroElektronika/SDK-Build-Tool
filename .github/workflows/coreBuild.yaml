@@ -1,0 +1,202 @@
+name: Build core packages (bare metal)
+run-name: "Core build: ${{ inputs.mcus || inputs.vendor }} · ${{ inputs.compiler }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      mcus:
+        description: "MCUs or groups: STM32F407ZG, STM32F4, *CBT6, arm_gcc_clang_stm32f4x, core:M33, updated:1d, failed:<run id>, ALL (see README)"
+        type: string
+        default: ""
+      vendor:
+        description: "Only this vendor (with an empty MCUs field: all of its MCUs)"
+        type: choice
+        default: (any vendor)
+        options:
+          - (any vendor)
+          - ABOV
+          - Analog Devices
+          - ArteryTek
+          - Atmel
+          - Cmsemicon
+          - Espressif
+          - Geehy
+          - GigaDevice
+          - HDSC
+          - Holtek
+          - HPMicro
+          - Infineon
+          - Microchip
+          - MindMotion
+          - Nordic Semiconductor
+          - Nuvoton
+          - NXP
+          - Renesas
+          - Silicon Labs
+          - SONiX
+          - STMicroelectronics
+          - Texas Instruments
+          - Toshiba
+      compiler:
+        description: "Compilers"
+        type: choice
+        default: GCC & Clang
+        options:
+          - All compilers
+          - GCC & Clang
+          - GCC
+          - Clang
+          - XC
+          - mikroC
+      coverage:
+        description: "How many of the selected MCUs"
+        type: choice
+        default: Every MCU
+        options:
+          - Every MCU
+          - 3 MCUs per package
+          - 1 MCU per package
+      necto:
+        description: "NECTO Studio to build with"
+        type: choice
+        default: live
+        options: [live, development, experimental]
+      database:
+        description: "NECTO database"
+        type: choice
+        default: live
+        options: [live, development, experimental]
+      database_branch:
+        description: "Take the database from this general_packages branch instead of the published one (optional)"
+        type: string
+        default: ""
+      notify:
+        description: "Send the result to Mattermost"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      jobs: ${{ steps.plan.outputs.jobs }}
+      started: ${{ steps.start.outputs.started }}
+    steps:
+      - id: start
+        run: echo "started=$(date +%s)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Select MCUs and split them into jobs
+        id: plan
+        env:
+          MCUS: ${{ inputs.mcus }}
+          VENDOR: ${{ inputs.vendor }}
+          COMPILER: ${{ inputs.compiler }}
+          COVERAGE: ${{ inputs.coverage }}
+          NECTO: ${{ inputs.necto }}
+          DATABASE: ${{ inputs.database }}
+          DATABASE_BRANCH: ${{ inputs.database_branch }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 core_build/plan.py --out plan
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: core-build-plan
+          path: plan/plan.json
+          retention-days: 30
+
+  build:
+    name: ${{ matrix.job.name }}
+    needs: plan
+    if: needs.plan.outputs.jobs != '0'
+    runs-on: ubuntu-24.04
+    # GitHub stops a job after 360 minutes; build.py finishes and saves its results before that
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      # The organization has 20 jobs at a time for all of its repositories: leave some for the others
+      max-parallel: 15
+      matrix:
+        job: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: core-build-plan
+          path: plan
+      - name: Install the libraries NECTO needs
+        run: |
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends \
+            xvfb p7zip-full libopus-dev libevent-dev freeglut3-dev libminizip-dev libxcb-shape0-dev \
+            libxcb-icccm4-dev libxcb-cursor-dev libxcb-keysyms1-dev libxkbcommon-x11-dev libnss3 libasound2t64 \
+            libxcomposite1 libxdamage1 libxrandr2 libxtst6 libdbus-1-3 libfontconfig1 libegl1 libgl1 libpulse0 \
+            libglib2.0-0t64 libwebpdemux2 libwebpmux3 libxslt1.1 libtiff6 > apt.log || { tail -50 apt.log; exit 1; }
+          Xvfb :77 -screen 0 1280x1024x24 > /dev/null 2>&1 &
+          echo "DISPLAY=:77" >> "$GITHUB_ENV"
+      - name: Build
+        env:
+          JOB: ${{ matrix.job.id }}
+        run: python3 core_build/build.py --plan plan/plan.json --job "$JOB" --out result
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: core-build-result-${{ matrix.job.id }}
+          path: result
+          if-no-files-found: ignore
+          retention-days: 30
+
+  report:
+    name: Report
+    needs: [plan, build]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          name: core-build-plan
+          path: plan
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: core-build-result-*
+          path: results
+      - name: Report and notify
+        env:
+          MATTERMOST_WEBHOOK_URL: ${{ secrets.MATTERMOST_CORE_PACKAGES_INFO }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          STARTED: ${{ needs.plan.outputs.started }}
+          NOTIFY: ${{ inputs.notify }}
+        run: |
+          options=()
+          if [ "$NOTIFY" = "true" ]; then options+=(--notify); fi
+          python3 core_build/report.py --plan plan/plan.json --results results --out report --started "${STARTED:-0}" "${options[@]}"
+      - name: Collect the logs of the failed builds
+        if: always()
+        run: |
+          mkdir -p report/logs
+          for logs in results/*/logs results/logs; do if [ -d "$logs" ]; then cp -r "$logs"/. report/logs/; fi; done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: core-build-report
+          path: report
+          retention-days: 90

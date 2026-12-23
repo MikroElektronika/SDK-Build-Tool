@@ -1,6 +1,0 @@
-if(${_MSDK_BOARD_NAME_} STREQUAL "BOARD_NUMAKER_GESTUREAI_M55M1")
-    set(BOARD_PATH "include/boards/board_numaker_gestureai_m55m1")
-    set(MCU_CARD FALSE)
-    set(SHIELD FALSE)
-    set(DIP_SOCKET FALSE)
-endif()
