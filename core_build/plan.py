@@ -267,17 +267,22 @@ def main():
         plan['jobs'] = split_jobs(builds)
     except Selection as error:
         plan['error'] = str(error)
+    publish(plan, out, 'MCUs')
+
+
+def publish(plan, out, noun):
+    '''Writes plan.json and the job matrix, and ends with an error when there is nothing to build.'''
     (out / 'plan.json').write_text(json.dumps(plan), encoding='utf-8')
 
-    matrix = [{'id': job['id'], 'name': f"{plan['compilers'].get(job['compiler'], job['compiler'])}"
-               f"{' ' + str(job['part']) + '/' + str(job['parts']) if job['parts'] > 1 else ''} ({len(job['builds'])} MCUs)"}
+    matrix = [{'id': job['id'], 'name': f"{plan.get('compilers', {}).get(job['compiler'], job['compiler'])}"
+               f"{' ' + str(job['part']) + '/' + str(job['parts']) if job['parts'] > 1 else ''} ({len(job['builds'])} {noun})"}
               for job in plan['jobs']]
     common.set_output(matrix=json.dumps(matrix), jobs=str(len(matrix)))
     if plan['error']:
         print(f"::error::{plan['error']}")
         sys.exit(1)
     if plan['unmatched']:
-        print(f"::warning::No MCU matches: {', '.join(plan['unmatched'])}")
+        print(f"::warning::Nothing matches: {', '.join(plan['unmatched'])}")
     total = sum(len(job['builds']) for job in plan['jobs'])
     print(f"{total} builds in {len(matrix)} jobs, {len(plan['impossible'])} that cannot be built.")
     for job in matrix:

@@ -6,6 +6,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'core_build'))
+import board_check
+import boards_plan
 import build
 import common
 import plan
@@ -74,6 +76,39 @@ class Output(unittest.TestCase):
         self.assertEqual(build.first_error('ok\n/a/b/x.c:3:1: error: bad\nninja: build stopped: subcommand failed.'), 'x.c:3:1: error: bad')
         self.assertIn('syntax error', build.first_error('/b/ld:/a/m.ld:1: syntax error\ncollect2: error: ld returned 1 exit status\nClickBuilder failed'))
         self.assertIn('LSE', build.first_error('CMake Error at /x/CMakeLists.txt:12 (message):\n\n  LSE missing\n\nConfiguring incomplete'))
+
+
+class Boards(unittest.TestCase):
+    def setUp(self):
+        device = lambda uid, card=False, sdk=True, chip=None: {'uid': uid, 'vendor': 'V', 'sdk': sdk, 'card': card, 'chip': chip or uid,
+                                                                'packages': {'gcc_arm_none_eabi': 'p'}, 'compilers': ['clang-llvm', 'gcc_arm_none_eabi']}
+        self.devices = {d['uid']: d for d in (device('STM32F4'), device('NEW1', sdk=False), device('CARD_STM32F4', True, chip='STM32F4'))}
+        board = lambda uid, main, mcus: {'uid': uid, 'name': uid, 'vendor': 'V', 'main': main, 'mcus': mcus, 'config': uid}
+        self.boards = [board('A', 'CARD_STM32F4', ['CARD_STM32F4', 'STM32F4']), board('B', 'NEW1', ['NEW1']), board('C', None, [])]
+
+    def plan(self, text='', kind='Boards and MCU cards', every=False):
+        items = boards_plan.candidates(self.boards, self.devices, kind, every)
+        chosen, allowed, _ = boards_plan.select(text, items)
+        return boards_plan.build_list(chosen, allowed, self.devices, boards_plan.ONE_COMPILER, {'p': {'release_tag': 'v'}})
+
+    def test_every_board_and_card_once(self):
+        builds, impossible = self.plan()
+        self.assertEqual([(b['uid'], b['board'], b['chip'], b['bare'], b['compiler']) for b in builds],
+                         [('A', 'A', 'STM32F4', False, 'gcc_arm_none_eabi'), ('B', 'B', 'NEW1', True, 'gcc_arm_none_eabi'),
+                          ('CARD_STM32F4', 'A', 'STM32F4', False, 'gcc_arm_none_eabi')])
+        self.assertEqual([i['uid'] for i in impossible], ['C'])
+        self.assertIn('A / STM32F4', [b['uid'] for b in self.plan(every=True)[0]])
+        self.assertEqual([b['uid'] for b in self.plan('mcu:STM32F4', 'MCU cards')[0]], ['CARD_STM32F4'])
+
+    def test_pins(self):
+        self.assertEqual(board_check.pins('#define A1 GPIO_PA1\n #define X 5\n#define NC HAL_PIN_NC // x'), {'A1': 'GPIO_PA1', 'NC': 'HAL_PIN_NC'})
+        log = "main.c:9:2: error: 'GPIO_PG4' undeclared (first use); did you mean 'GPIO_PA4'?"
+        self.assertEqual(board_check.missing_pins(log), ['GPIO_PG4'])
+        self.assertEqual(board_check.missing_pins('fatal error: x.h: No such file'), [])
+
+    def test_jobs_keep_every_build(self):
+        builds = [{'uid': str(i), 'compiler': 'c', 'package': 'p', 'bare': i % 2 == 0} for i in range(777)]
+        self.assertEqual(sorted(b['uid'] for j in boards_plan.split_jobs(builds) for b in j['builds']), sorted(b['uid'] for b in builds))
 
 
 class Report(unittest.TestCase):

@@ -12,6 +12,7 @@ from pathlib import Path
 
 GITHUB = 'https://github.com/MikroElektronika'
 CORE_REPO = 'MikroElektronika/core_packages'
+SDK_REPO = 'MikroElektronika/mikrosdk_v2'
 DB_RELEASE = f'{GITHUB}/general_packages/releases/download/general_packages_assets'
 DB_RAW = 'https://raw.githubusercontent.com/MikroElektronika/general_packages'
 CHANNELS = {'live': 'live', 'development': 'dev', 'experimental': 'experimental'}
@@ -83,6 +84,29 @@ def fetch_core_metadata(folder):
     '''{package name: entry of the published metadata.json}'''
     path = download(f'{GITHUB}/core_packages/releases/latest/download/metadata.json', Path(folder) / 'metadata.json')
     return {item['name']: item for item in json.loads(path.read_text(encoding='utf-8'))}
+
+
+def fetch_mikrosdk(commit, folder):
+    '''The sources of mikroSDK at a commit. Returns their folder.'''
+    folder = Path(folder)
+    archive = download(f'https://codeload.github.com/{SDK_REPO}/tar.gz/{commit}', folder / 'mikrosdk.tar.gz')
+    result = subprocess.run(['tar', '-xzf', str(archive), '-C', str(folder)], capture_output=True, text=True)
+    archive.unlink()
+    found = [path.parent for path in folder.glob('*/manifest.json')]
+    if result.returncode or len(found) != 1:
+        raise RuntimeError(f'Could not unpack mikroSDK: {result.stderr[-300:]}')
+    return found[0]
+
+
+def sdk_boards(sdk):
+    '''{_MSDK_BOARD_NAME_: folder with board.h} as the board.cmake files of mikroSDK have them.'''
+    boards = {}
+    for path in sorted((Path(sdk) / 'bsp' / 'board' / 'include' / 'boards').glob('*/board.cmake')):
+        text = path.read_text(encoding='utf-8', errors='replace')
+        folder = re.search(r'set\s*\(\s*BOARD_PATH\s+"([^"]+)"', text)
+        for name in re.findall(r'_MSDK_BOARD_NAME_\}?"?\s+(?:STREQUAL|MATCHES)\s+"([^"]+)"', text):
+            boards[name] = Path(sdk) / 'bsp' / 'board' / folder[1] if folder else path.parent
+    return boards
 
 
 def package_url(entry):

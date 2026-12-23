@@ -5,12 +5,15 @@ with it, so the startup file and the linker script are checked too.
 
   python core_build/build.py --plan plan/plan.json --job 3 --out result
 
+For a plan of boards_plan.py it builds boards and MCU cards instead, see board_check.py.
+
 Needs Linux with sudo (Xvfb and libraries are installed by the workflow). Writes result/results.json and
 result/logs/<compiler>/<MCU>.txt for every failed build. A failed build does not fail this script.
 '''
 
 import argparse
 import concurrent.futures
+import functools
 import json
 import os
 import re
@@ -22,6 +25,7 @@ import sys
 import time
 from pathlib import Path
 
+import board_check
 import common
 
 HOME = Path.home()
@@ -32,7 +36,7 @@ WORK = HOME / 'core_build'
 INSTALLER = 'https://software-update.mikroe.com/NECTOStudio7/{channel}/necto/linux/NECTOInstaller.zip'
 BASE_PACKAGES = ['necto_installer', 'necto_application', 'database', 'clocks', 'schemas', 'mikroe_utils_common',
                  'preinit', 'unit_test_lib', 'mikrosdk']
-BUILD_TIMEOUT = 240
+BUILD_TIMEOUT = 600
 # More failures than this are not flaky builds: they are not repeated
 MAX_RETRIES = 40
 
@@ -108,10 +112,11 @@ def prepare_compiler(compiler):
             log(f'{xclm} is setuid root')
 
 
-def prepare_database(source_dir, sdk_version, uids):
+def prepare_database(source_dir, sdk_version, uids, pairs=None):
     '''
     NECTO's database, reduced to the MCUs of this job and the GENERIC boards. The tool goes through every board
     and copies the whole file for every build, so this is what keeps a build at a few seconds.
+    pairs: {(board, MCU or card)} to keep these boards with these MCUs instead of the GENERIC boards.
     '''
     target = DATA / 'databases' / 'necto_db.db'
     for folder in ('queries', 'queries_v2'):
@@ -122,6 +127,11 @@ def prepare_database(source_dir, sdk_version, uids):
     db.execute('CREATE TEMP TABLE Wanted (uid TEXT PRIMARY KEY)')
     db.executemany('INSERT INTO Wanted VALUES (?)', [(uid,) for uid in uids])
     db.execute("CREATE TEMP TABLE Generic AS SELECT uid FROM Boards WHERE uid LIKE 'GENERIC\\_%' ESCAPE '\\'")
+    if pairs is not None:
+        db.execute('DELETE FROM Generic')
+        db.executemany('INSERT INTO Generic VALUES (?)', [(board,) for board in sorted({board for board, _ in pairs})])
+        db.execute('CREATE TEMP TABLE Pairs (board TEXT, device TEXT)')
+        db.executemany('INSERT INTO Pairs VALUES (?, ?)', sorted(pairs))
     db.execute('DELETE FROM Devices WHERE uid NOT IN (SELECT uid FROM Wanted)')
     db.execute('DELETE FROM Boards WHERE uid NOT IN (SELECT uid FROM Generic)')
     for (table,) in db.execute("SELECT name FROM main.sqlite_master WHERE type = 'table'").fetchall():
@@ -129,6 +139,8 @@ def prepare_database(source_dir, sdk_version, uids):
         for column, wanted in (('device_uid', 'Wanted'), ('board_uid', 'Generic')):
             if column in columns and table != 'DeviceDetails':
                 db.execute(f'DELETE FROM main."{table}" WHERE {column} NOT IN (SELECT uid FROM {wanted})')
+    if pairs is not None:
+        db.execute('DELETE FROM BoardToDevice WHERE NOT EXISTS (SELECT 1 FROM Pairs WHERE board = board_uid AND device = device_uid)')
     db.execute('DELETE FROM DeviceDetails WHERE uid NOT IN (SELECT uid FROM Wanted)')
 
     # The tool takes the newest SDK marked as installed; NECTO marks it when it starts, the installer does not
@@ -165,26 +177,37 @@ def install_core_packages(names, metadata):
     return errors
 
 
-def extract_setups(compiler, env, out_dir):
-    '''{MCU uid: setup file} written by the tool, marked as bare metal.'''
-    folder = WORK / 'setups'
+def run_extract(compiler, env, bare, folder):
+    '''([(setup file, setup)], [missing definition files], output) of the tool.'''
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True)
-    code, out, err = run([TOOL, 'extract', '-c', compiler, '-i', folder, '-k', 'true', '-b', 'false', '-r', '.+'], 1800, env=env)
-    setups = {}
-    for path in folder.glob('*.json'):
+    code, out, err = run([TOOL, 'extract', '-c', compiler, '-i', folder, '-k', 'true' if bare else 'false',
+                          '-b', 'false', '-r', '.+'], 1800, env=env)
+    setups = []
+    for path in sorted(folder.glob('*.json')):
         setup = json.loads(path.read_text(encoding='utf-8'))
-        # -k true lists the MCUs without mikroSDK support, but the setups are written as "not bare metal"
-        setup['sdk']['isBareMetal'] = True
-        path.write_text(json.dumps(setup), encoding='utf-8')
-        setups[setup['target']['mcu']['uid']] = path
+        # -k true lists what mikroSDK does not support too, but the setups are written as "not bare metal"
+        if setup['sdk']['isBareMetal'] != bare:
+            setup['sdk']['isBareMetal'] = bare
+            path.write_text(json.dumps(setup), encoding='utf-8')
+        setups.append((path, setup))
     missing = folder / 'missingDefs.txt'
-    lost = missing.read_text(encoding='utf-8').split('\n') if missing.is_file() else []
-    log(f'{len(setups)} setups extracted (exit code {code}), {len([x for x in lost if x])} without a definition file')
-    if not setups and not any(lost):
-        (out_dir / 'extract.log').write_text(f'{out}\n===== stderr\n{err}', encoding='utf-8')
-        raise RuntimeError('recursive_build_tool extracted no setup at all (see extract.log in the artifact of this job)')
-    return setups, {common.normal(Path(line).stem): line for line in lost if line}
+    lost = [line for line in missing.read_text(encoding='utf-8').split('\n') if line] if missing.is_file() else []
+    log(f'{len(setups)} setups extracted (exit code {code}), {len(lost)} without a definition file')
+    return setups, lost, f'{out}\n===== stderr\n{err}'
+
+
+def nothing_extracted(output, out_dir):
+    (out_dir / 'extract.log').write_text(output, encoding='utf-8')
+    raise RuntimeError('recursive_build_tool extracted no setup at all (see extract.log in the artifact of this job)')
+
+
+def extract_setups(compiler, env, out_dir):
+    '''{MCU uid: bare metal setup file}, {MCU uid: its missing definition file}'''
+    setups, lost, output = run_extract(compiler, env, True, WORK / 'setups')
+    if not setups and not lost:
+        nothing_extracted(output, out_dir)
+    return {setup['target']['mcu']['uid']: path for path, setup in setups}, {common.normal(Path(line).stem): line for line in lost}
 
 
 def make_project(folder):
@@ -227,16 +250,20 @@ def parse_output(out):
     return True, stage, ''
 
 
-def build(uid, setup, env):
+def build(uid, setup, env, customize=None):
     '''One result: status pass / fail, stage, the first error and the whole output.'''
     folder = WORK / 'builds' / re.sub(r'[^\w.-]', '_', uid)
     shutil.rmtree(folder, ignore_errors=True)
-    started = time.time()
+    started, dual = time.time(), False
     try:
         project, output = make_project(folder)
+        if customize:
+            customize(project)
         code, out, err = run([TOOL, 'build', '-j', setup, '-i', output, '-p', project], BUILD_TIMEOUT, env=env)
         passed, stage, text = parse_output(out)
-        if passed and not link_inputs_used(setup, folder):
+        # The tool deletes the linker scripts and startup files of a dual core MCU itself: only its cores are checked
+        dual = bool(passed) and '"cores"' in out
+        if passed and not dual and not link_inputs_used(setup, folder):
             passed, stage, text = False, 'link', 'error: NECTO generated no linker script or startup file for this MCU'
         if code is None:
             passed, text = False, f'error: no result after {BUILD_TIMEOUT} seconds\n{text}'
@@ -247,6 +274,8 @@ def build(uid, setup, env):
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     result = {'status': 'pass' if passed else 'fail', 'seconds': round(time.time() - started, 1)}
+    if dual:
+        result['note'] = 'Dual core: linking is not checked'
     if not passed:
         result.update(stage=stage, error=first_error(text), log=text)
     return result
@@ -256,14 +285,15 @@ GNU = ('gcc_arm_none_eabi', 'clang-llvm', 'xpack-riscv-none-embed-gcc', 'clang-l
 
 
 def link_inputs_used(setup, folder):
-    '''GCC and Clang: without a linker script and a startup file the project still links, but to nothing useful.'''
+    '''
+    GCC and Clang: without a linker script and a startup file the project still links, but to nothing useful.
+    Startup files are assembler or C.
+    '''
     toolchain = json.loads(Path(setup).read_text(encoding='utf-8'))['toolchain']['uid']
     if toolchain not in GNU:
         return True
-    files = [p for p in (folder / 'project' / '.meproject' / 'setup').rglob('*') if p.is_file()]
-    inside = [p for p in folder.rglob('*') if p.is_file() and p.suffix.lower() in ('.ld', '.s')]
-    suffixes = {p.suffix.lower() for p in files + inside}
-    return {'.ld', '.s'} <= suffixes
+    return all(any(file.is_file() for found in folder.rglob(name) for file in found.rglob('*'))
+               for name in ('FileLinker', 'FileStartup'))
 
 
 ERROR_LINES = re.compile(r'(?:\berror\b\s*(?:\[[^\]]*\])?\s*[:(]|CMake Error|undefined (?:reference|symbol)|multiple definition|'
@@ -297,7 +327,14 @@ def run_builds(items, setups, env, workers, deadline, report):
     def one(item):
         if time.time() > deadline:
             return {'status': 'skipped', 'error': 'Not built: the job came close to its time limit'}
-        return build(item['uid'], setups[item['uid']], env)
+        result = build(item['uid'], setups[item['uid']], env, item.get('customize'))
+        if item.get('customize') and result['status'] == 'fail' and (pins := board_check.missing_pins(result['log'])):
+            again = build(item['uid'], setups[item['uid']], env, functools.partial(item['customize'], guarded=True))
+            if again['status'] == 'pass':
+                return {**again, 'seconds': round(result['seconds'] + again['seconds'], 1),
+                        'warning': board_check.PIN_WARNING + ', '.join(pins)}
+            return again
+        return result
 
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
         futures = {pool.submit(one, item): item['uid'] for item in items}
@@ -344,25 +381,36 @@ def main():
         log(f"Installed: {data['versions']}")
         env = prepare_libraries()
         prepare_compiler(compiler)
-        prepare_database(source, data['versions']['mikrosdk'], [item['uid'] for item in items])
+        boards = plan['options'].get('type') == 'boards'
+        if boards:
+            sdk = board_check.install_mikrosdk(plan['options']['mikrosdk_commit'], WORK / 'sdk', DATA)
+            prepare_database(source, data['versions']['mikrosdk'], sorted({u for i in items for u in (i['mcu'], i['chip'])}),
+                             {(i['board'], i['mcu']) for i in items})
+        else:
+            prepare_database(source, data['versions']['mikrosdk'], [item['uid'] for item in items])
         common.download(f'{common.GITHUB}/core_packages/releases/latest/download/clocks.json', DATA / 'clocks.json')
         metadata = common.fetch_core_metadata(WORK / 'packages')
         packages = sorted({item['package'] for item in items})
         log(f'Installing {len(packages)} core packages')
         errors = install_core_packages(packages, metadata)
-        setups, lost = extract_setups(compiler, env, out)
+        if boards:
+            setups, lost = board_check.extract(items, sdk, compiler, env, out)
+        else:
+            setups, lost = extract_setups(compiler, env, out)
 
         ready = []
         for item in items:
             if item['package'] in errors:
                 results[item['uid']] = {'status': 'fail', 'stage': 'package', 'error': shorten(errors[item['package']])}
             elif item['uid'] not in setups:
-                definition = lost.get(common.normal(item['uid']))
+                definition = lost.get(common.normal(item.get('chip', item['uid'])))
                 results[item['uid']] = {'status': 'fail', 'stage': 'setup', 'error':
                                         f"The core package has no definition file {Path(definition).name}" if definition else
-                                        'NECTO offers no setup for this MCU and compiler (GENERIC board, SDK or package link missing in the database)'}
+                                        'NECTO offers no setup for this compiler (a link of the board, SDK, MCU or its package is missing in the database)'}
+            elif boards and (problem := board_check.missing_files(item, setups[item['uid']], sdk)):
+                results[item['uid']] = {'status': 'fail', 'stage': 'board', 'error': problem}
             else:
-                ready.append(item)
+                ready.append({**item, 'customize': board_check.project_writer(setups[item['uid']], sdk)} if boards else item)
 
         def report(uid, result, done, total):
             if result['status'] != 'pass':
@@ -371,6 +419,8 @@ def main():
                     folder = out / 'logs' / compiler
                     folder.mkdir(parents=True, exist_ok=True)
                     (folder / f'{re.sub(r"[^A-Za-z0-9_.-]", "_", uid)}.txt').write_text(result['log'], encoding='utf-8')
+            elif result.get('warning'):
+                log(f"{done}/{total} built {uid}: {result['warning'][:250]}")
             elif done % 25 == 0 or done == total:
                 log(f'{done}/{total} built')
             if done % 50 == 0:
@@ -380,7 +430,7 @@ def main():
         partial = {}
         workers = os.cpu_count() or 2
         deadline = started + args.minutes * 60 - BUILD_TIMEOUT
-        log(f'Building {len(ready)} MCUs, {workers} at a time')
+        log(f'Building {len(ready)} {'boards' if boards else 'MCUs'}, {workers} at a time')
         built = run_builds(ready, setups, env, workers, deadline, report)
         again = [item for item in ready if built[item['uid']]['status'] == 'fail']
         if again and len(again) <= MAX_RETRIES:

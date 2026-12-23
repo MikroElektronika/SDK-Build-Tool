@@ -21,7 +21,8 @@ from pathlib import Path
 
 # Mattermost cuts a post at 16383 characters
 MAX_MESSAGE = 14000
-STAGES = {'database': 'database', 'package': 'package', 'setup': 'setup', 'core': 'core build', 'link': 'linking'}
+TITLES = {'boards': 'BSP and MCU card build'}
+STAGES = {'board': 'mikroSDK files', 'database': 'database', 'package': 'package', 'setup': 'setup', 'core': 'core build', 'link': 'linking'}
 
 
 def collect(plan, folder):
@@ -102,18 +103,25 @@ def selection_text(options):
     parts = [code(re.sub(r'\s+', ' ', options['mcus'])[:200])] if options['mcus'] else []
     if options['vendor']:
         parts.append(options['vendor'])
-    return ' · '.join(parts + [options['compiler'], options['coverage']])
+    return ' · '.join(parts + [x for x in (options.get('kind'), options['compiler'], options['coverage']) if x])
+
+
+def stage_name(plan, stage):
+    if plan['options'].get('type') == 'boards' and stage in ('core', 'link'):
+        return {'core': 'mikroSDK build', 'link': 'using the board'}[stage]
+    return STAGES.get(stage, stage or '')
 
 
 def headline(plan, results):
     count = Counter(r['status'] for r in results)
+    title = TITLES.get(plan['options'].get('type'), 'Core packages build')
     if plan['error']:
-        return ':x:', 'Core packages build could not start', count
+        return ':x:', f'{title} could not start', count
     if count['fail']:
-        return ':x:', f"Core packages build: {count['fail']} of {len(results)} failed", count
+        return ':x:', f"{title}: {count['fail']} of {len(results)} failed", count
     if count['skipped']:
-        return ':warning:', f"Core packages build is not complete: {count['skipped']} of {len(results)} not built", count
-    return ':white_check_mark:', f"Core packages build: all {len(results)} passed", count
+        return ':warning:', f"{title} is not complete: {count['skipped']} of {len(results)} not built", count
+    return ':white_check_mark:', f"{title}: all {len(results)} passed", count
 
 
 def build_message(plan, results, problems, versions, run_url, minutes, causes=8, mcus=12):
@@ -124,14 +132,17 @@ def build_message(plan, results, problems, versions, run_url, minutes, causes=8,
     if plan['error']:
         lines += [escape(plan['error']), '', f'**Selected:** {selection_text(options)}', '', f'[Open the run]({run_url})']
         return '\n'.join(lines) + '\n'
-    total = len(results)
+    boards = options.get('type') == 'boards'
+    sdk = f"{options.get('mikrosdk')} {options.get('mikrosdk_commit', '')[:7]}"
+    uids = {(r.get('kind'), r['uid']) for r in results}
+    what = f"{sum(k != 'card' for k, _ in uids)} boards, {sum(k == 'card' for k, _ in uids)} MCU cards" if boards else f'{len(uids)} MCUs'
     database = f"branch {code(options['database_branch'])} ({options['database']})" if options['database_branch'] else options['database']
     lines += [f'**Selected:** {selection_text(options)}',
               f"**Built with:** NECTO {versions.get('necto_application', '?')} ({options['necto']}) · mikroSDK {versions.get('mikrosdk', '?')} "
-              f"(bare metal) · database {database}",
+              f"{'(' + sdk + ')' if boards else '(bare metal)'} · database {database}",
               f"**Result:** {count['pass']} passed, {count['fail']} failed, {count['skipped']} not built "
-              f"({len({r['uid'] for r in results})} MCUs, {len({r['package'] for r in results if r['package']})} packages, {minutes})", '']
-    compilers = count_by(results, lambda r: plan['compilers'].get(r['compiler'], r['compiler']))
+              f"({what}, {len({r['package'] for r in results if r['package']})} packages, {minutes})", '']
+    compilers = count_by(results, lambda r: plan['compilers'].get(r['compiler'], r['compiler']) or 'No compiler')
     lines += table(compilers, 'Compiler') + ['']
     vendors = count_by(results, lambda r: r['vendor'])
     if len(vendors) > 1:
@@ -140,11 +151,17 @@ def build_message(plan, results, problems, versions, run_url, minutes, causes=8,
     if failures:
         lines.append(f'#### Failures by cause ({len(failures)})')
         for text, stage, used, uids, number in failures[:causes]:
-            lines.append(f"- **{number}×** {STAGES.get(stage, stage)}, {', '.join(used)}: {code(text)}")
+            lines.append(f"- **{number}×** {', '.join([stage_name(plan, stage)] + [c for c in used if c])}: {code(text)}")
             lines.append(f'  {names(uids, mcus)}')
         if len(failures) > causes:
             lines.append(f'- … and {len(failures) - causes} more causes in the report')
         lines.append('')
+    warned = sorted({r['uid'] for r in results if r.get('warning')})
+    if warned:
+        lines += [f'#### Built, with a warning ({len(warned)})',
+                  f'Their headers use pins the MCU does not have (list on the page of the run): {names(warned, mcus)}', '']
+    for note in plan.get('notes', []):
+        lines += [f":information_source: {escape(note[:300])}{' …' if len(note) > 300 else ''}", '']
     if problems:
         lines.append('#### Jobs with a problem')
         lines += [f'- {escape(p[:250])}' for p in problems[:5]]
@@ -152,11 +169,11 @@ def build_message(plan, results, problems, versions, run_url, minutes, causes=8,
             lines.append(f'- … and {len(problems) - 5} more')
         lines.append('')
     if plan['unmatched']:
-        lines += [f":warning: No MCU matches: {', '.join(code(t) for t in plan['unmatched'][:20])}", '']
+        lines += [f":warning: Nothing matches: {', '.join(code(t) for t in plan['unmatched'][:20])}", '']
     lines.append(f'[Open the run, logs and full list]({run_url})')
     run_id = run_url.rstrip('/').split('/')[-1]
     if count['fail'] or count['skipped']:
-        lines.append(f'To build only these again, run the workflow with MCUs = {code("failed:" + run_id)}')
+        lines.append(f'To build only these again, run the workflow with {'boards' if boards else 'MCUs'} = {code("failed:" + run_id)}')
     message = '\n'.join(lines) + '\n'
     if len(message) > MAX_MESSAGE and (causes > 1 or mcus > 2):
         return build_message(plan, results, problems, versions, run_url, minutes, max(1, causes // 2), max(2, mcus // 2))
@@ -169,15 +186,21 @@ def build_summary(message, results, plan):
     size = 0
     rows = [r for r in results if r['status'] == 'fail']
     if rows:
-        lines += ['| MCU | Compiler | Package | Step | Error |', '|:--|:--|:--|:--|:--|']
+        lines += [f"| {'Board or card' if plan['options'].get('type') == 'boards' else 'MCU'} | Compiler | Package | Step | Error |", '|:--|:--|:--|:--|:--|']
     for r in rows:
-        line = f"| {r['uid']} | {r['compiler']} | {r['package']} | {STAGES.get(r.get('stage'), '')} | {code(r['error'])} |"
+        line = f"| {r['uid']} | {r['compiler']} | {r['package']} | {stage_name(plan, r.get('stage'))} | {code(r['error'])} |"
         size += len(line.encode())
         if size > 700_000:
             lines.append(f'\nThe list is cut here: results.csv in the core-build-report artifact has all {len(rows)}.')
             break
         lines.append(line)
-    return '\n'.join(lines).replace(':x:', '❌').replace(':white_check_mark:', '✅').replace(':warning:', '⚠️') + '\n'
+    warned = [r for r in results if r.get('warning')]
+    if warned:
+        lines += ['', '## Built, with a warning', '| Board or card | MCU | Warning |', '|:--|:--|:--|']
+        lines += [f"| {r['uid']} | {r.get('mcu', '')} | {escape(r['warning'][:400])} |" for r in warned[:1000]]
+    for note in plan.get('notes', []):
+        lines += ['', escape(note)]
+    return '\n'.join(lines).replace(':x:', '❌').replace(':white_check_mark:', '✅').replace(':warning:', '⚠️').replace(':information_source:', 'ℹ️') + '\n'
 
 
 def post(url, text):
@@ -210,7 +233,7 @@ def main():
     if plan_path.is_file():
         plan = json.loads(plan_path.read_text(encoding='utf-8'))
     else:
-        plan = {'options': dict.fromkeys(('mcus', 'vendor', 'compiler', 'coverage', 'necto', 'database', 'database_branch'), ''),
+        plan = {'options': {'type': os.environ.get('REPORT_TYPE', '')} | dict.fromkeys(('mcus', 'vendor', 'compiler', 'coverage', 'necto', 'database', 'database_branch'), ''),
                 'jobs': [], 'impossible': [], 'unmatched': [], 'compilers': {}, 'error': 'The planning step failed: see the run.'}
     plan.setdefault('compilers', {})
     results, problems, versions = collect(plan, args.results)
@@ -226,10 +249,10 @@ def main():
                                                   'results': results}, indent=1), encoding='utf-8')
     with open(out / 'results.csv', 'w', newline='', encoding='utf-8') as file:
         writer = csv.writer(file)
-        writer.writerow(['MCU', 'Vendor', 'Compiler', 'Package', 'Status', 'Step', 'Seconds', 'Error'])
+        writer.writerow(['Name', 'Vendor', 'Compiler', 'Package', 'Status', 'Step', 'Seconds', 'Error or note', 'Board', 'Board MCU'])
         for r in sorted(results, key=lambda r: (r['status'] == 'pass', r['vendor'], r['uid'], r['compiler'])):
             writer.writerow([r['uid'], r['vendor'], r['compiler'], r['package'], r['status'], r.get('stage', ''),
-                             r.get('seconds', ''), r.get('error', '')])
+                             r.get('seconds', ''), r.get('error') or r.get('warning') or r.get('note', ''), r.get('board', ''), r.get('mcu', '')])
     summary = build_summary(message, results, plan)
     (out / 'summary.md').write_text(summary, encoding='utf-8')
     if os.environ.get('GITHUB_STEP_SUMMARY'):

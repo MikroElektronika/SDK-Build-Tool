@@ -1,4 +1,11 @@
-# Core package build check
+# Core package, BSP and MCU card build checks
+
+Two workflows, both run by hand, both with a Mattermost message at the end:
+
+* **Build core packages (bare metal)**: described here.
+* **Build BSP and MCU cards (mikroSDK)**: see [below](#boards-and-mcu-cards).
+
+## Core packages
 
 Builds the MCUs of [core_packages](https://github.com/MikroElektronika/core_packages) for a **bare metal** setup with
 NECTO Studio's own `recursive_build_tool`, and posts the result to Mattermost.
@@ -7,6 +14,8 @@ For every MCU and compiler:
 
 1. the core package is configured, built and installed (`def`, `system`, `interrupts`, delays, …);
 2. NECTO's empty project is linked with it, using the startup file and linker script NECTO picks for that MCU.
+
+Of a dual core MCU both cores are built, but not linked: the tool keeps their linker scripts to itself.
 
 mikroSDK itself is not built. The packages come from the core_packages **releases**, so new packages can be checked
 as soon as they are uploaded, before they are indexed.
@@ -53,12 +62,30 @@ gh workflow run coreBuild.yaml -R MikroElektronika/SDK-Build-Tool -f mcus="STM32
 
 The run is red when a build failed or was not done.
 
+## Boards and MCU cards
+
+**Actions → Build BSP and MCU cards (mikroSDK) → Run workflow**. With nothing filled in it builds every board and every
+MCU card of the database, each once: a board with its own MCU, a card on a board that takes it, with one compiler.
+
+mikroSDK comes from the chosen branch or tag of [mikrosdk_v2](https://github.com/MikroElektronika/mikrosdk_v2). For every
+board NECTO's tool builds the whole mikroSDK, then a project that includes `board.h` (with the MCU card and shield
+headers) and uses every pin they define.
+
+* **Failed**: mikroSDK or the project does not build, or a file or database link is missing.
+* **Built, with a warning**: a header maps a pin the MCU does not have. Projects that do not use this pin build.
+* A board whose MCU has no mikroSDK support is built for bare metal, as NECTO offers it. Its headers are compiled too,
+  but its pins cannot be checked: there is no HAL for them.
+* Boards of mikroSDK that are not in the database cannot be built by NECTO; the report lists them.
+
+`boards` takes names or parts of names, `*` `?` patterns, `/regular expressions/`, `vendor:Nuvoton`, `mcu:STM32F4`, and
+`failed:<run id>`. `coverage: Every MCU` builds a board with every MCU and card it takes, `compiler` also with others.
+
 ## Limits
 
 * 256 jobs per run and 6 hours per job: the builds are split into jobs of about 40 minutes, one compiler each. A job
   that comes near the limit stops, and reports the rest as "not built"; `failed:<run id>` continues there.
 * 20 jobs at a time for the whole organization: a run uses 15 at most.
-* 10 workflow inputs: there are 8.
+* 10 workflow inputs: there are 8 and 9.
 
 ## Setup
 
@@ -67,5 +94,6 @@ sends no message.
 
 ## Code
 
-`core_build/plan.py` selects and splits, `core_build/build.py` installs NECTO and builds one job, and
+`core_build/plan.py` and `boards_plan.py` select and split, `core_build/build.py` installs NECTO and builds one job (`board_check.py`: the board
+part), and
 `core_build/report.py` makes the report. Tests: `python3 -m unittest discover tests`.
